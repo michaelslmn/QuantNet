@@ -1,0 +1,309 @@
+{
+  "labels": {
+    "0": "Bull Trend",
+    "1": "Sideways / Range",
+    "2": "Low Volatility",
+    "3": "Bear Trend"
+  },
+  "keys": {
+    "0": "BULL",
+    "1": "SIDEWAYS",
+    "2": "LOW_VOL",
+    "3": "BEAR"
+  },
+  "thresholds": {
+    "trend_deadband": 0.00015,
+    "adx_trending": 25.0,
+    "adx_strong": 40.0,
+    "vol_high_ratio": 1.2,
+    "vol_low_ratio": 0.8,
+    "close_pos_bull": 0.6,
+    "close_pos_bear": 0.4,
+    "volume_z_significant": 0.5
+  },
+  "audits": [
+    {
+      "state": 0,
+      "label": "Bull Trend",
+      "regime_key": "BULL",
+      "thresholds": {
+        "deadband": 0.00015,
+        "adx_trending": 25.0,
+        "adx_strong": 40.0,
+        "vol_high_ratio": 1.2,
+        "vol_low_ratio": 0.8,
+        "close_pos_bull": 0.6,
+        "close_pos_bear": 0.4,
+        "vol_z_significant": 0.5
+      },
+      "vol_ratio": 1.8101685391863112,
+      "vol_tier": "HIGH",
+      "trending": true,
+      "direction": "BULL",
+      "rules": [
+        {
+          "name": "vol_tier",
+          "value": "HIGH",
+          "passed": true,
+          "detail": "annualized_vol=37.1% vs cross-state median 20.5% -> ratio 1.81"
+        },
+        {
+          "name": "trending",
+          "value": "True",
+          "passed": true,
+          "detail": "ADX=29.1 vs threshold 25"
+        },
+        {
+          "name": "strong_trend",
+          "value": "False",
+          "passed": false,
+          "detail": "ADX=29.1 vs threshold 40"
+        },
+        {
+          "name": "direction",
+          "value": "BULL",
+          "passed": true,
+          "detail": "mean 15m return=+0.03562% (deadband +/-0.01500%), close_pos=0.56, EMA slope=+0.00228, RSI=61.4"
+        }
+      ],
+      "why": "ADX 29.1 >= 25 with positive mean return +0.0356%/bar and EMA slope +0.00228 -> directional trend"
+    },
+    {
+      "state": 1,
+      "label": "Sideways / Range",
+      "regime_key": "SIDEWAYS",
+      "thresholds": {
+        "deadband": 0.00015,
+        "adx_trending": 25.0,
+        "adx_strong": 40.0,
+        "vol_high_ratio": 1.2,
+        "vol_low_ratio": 0.8,
+        "close_pos_bull": 0.6,
+        "close_pos_bear": 0.4,
+        "vol_z_significant": 0.5
+      },
+      "vol_ratio": 0.619215951929542,
+      "vol_tier": "LOW",
+      "trending": true,
+      "direction": "FLAT",
+      "rules": [
+        {
+          "name": "vol_tier",
+          "value": "LOW",
+          "passed": true,
+          "detail": "annualized_vol=12.7% vs cross-state median 20.5% -> ratio 0.62"
+        },
+        {
+          "name": "trending",
+          "value": "True",
+          "passed": true,
+          "detail": "ADX=25.6 vs threshold 25"
+        },
+        {
+          "name": "strong_trend",
+          "value": "False",
+          "passed": false,
+          "detail": "ADX=25.6 vs threshold 40"
+        },
+        {
+          "name": "direction",
+          "value": "FLAT",
+          "passed": false,
+          "detail": "mean 15m return=+0.01260% (deadband +/-0.01500%), close_pos=0.55, EMA slope=+0.00086, RSI=60.1"
+        }
+      ],
+      "why": "ADX 25.6 shows directional movement but the net drift is inside the +/-0.01500% deadband -> no net trend"
+    },
+    {
+      "state": 2,
+      "label": "Low Volatility",
+      "regime_key": "LOW_VOL",
+      "thresholds": {
+        "deadband": 0.00015,
+        "adx_trending": 25.0,
+        "adx_strong": 40.0,
+        "vol_high_ratio": 1.2,
+        "vol_low_ratio": 0.8,
+        "close_pos_bull": 0.6,
+        "close_pos_bear": 0.4,
+        "vol_z_significant": 0.5
+      },
+      "vol_ratio": 0.6286795060838007,
+      "vol_tier": "LOW",
+      "trending": false,
+      "direction": "FLAT",
+      "rules": [
+        {
+          "name": "vol_tier",
+          "value": "LOW",
+          "passed": true,
+          "detail": "annualized_vol=12.9% vs cross-state median 20.5% -> ratio 0.63"
+        },
+        {
+          "name": "trending",
+          "value": "False",
+          "passed": false,
+          "detail": "ADX=21.2 vs threshold 25"
+        },
+        {
+          "name": "strong_trend",
+          "value": "False",
+          "passed": false,
+          "detail": "ADX=21.2 vs threshold 40"
+        },
+        {
+          "name": "direction",
+          "value": "FLAT",
+          "passed": false,
+          "detail": "mean 15m return=-0.00734% (deadband +/-0.01500%), close_pos=0.47, EMA slope=-0.00048, RSI=44.2"
+        }
+      ],
+      "why": "annualized vol 12.9% is only 0.63x the cross-state median with ADX 21.2 -> compressed range"
+    },
+    {
+      "state": 3,
+      "label": "Bear Trend",
+      "regime_key": "BEAR",
+      "thresholds": {
+        "deadband": 0.00015,
+        "adx_trending": 25.0,
+        "adx_strong": 40.0,
+        "vol_high_ratio": 1.2,
+        "vol_low_ratio": 0.8,
+        "close_pos_bull": 0.6,
+        "close_pos_bear": 0.4,
+        "vol_z_significant": 0.5
+      },
+      "vol_ratio": 1.3713204939161991,
+      "vol_tier": "HIGH",
+      "trending": true,
+      "direction": "BEAR",
+      "rules": [
+        {
+          "name": "vol_tier",
+          "value": "HIGH",
+          "passed": true,
+          "detail": "annualized_vol=28.1% vs cross-state median 20.5% -> ratio 1.37"
+        },
+        {
+          "name": "trending",
+          "value": "True",
+          "passed": true,
+          "detail": "ADX=34.0 vs threshold 25"
+        },
+        {
+          "name": "strong_trend",
+          "value": "False",
+          "passed": false,
+          "detail": "ADX=34.0 vs threshold 40"
+        },
+        {
+          "name": "direction",
+          "value": "BEAR",
+          "passed": true,
+          "detail": "mean 15m return=-0.03782% (deadband +/-0.01500%), close_pos=0.43, EMA slope=-0.00254, RSI=34.0"
+        }
+      ],
+      "why": "ADX 34.0 >= 25 with negative mean return -0.0378%/bar and EMA slope -0.00254 -> directional trend"
+    }
+  ],
+  "profiles": [
+    {
+      "state": 0,
+      "label": "Bull Trend",
+      "regime_key": "BULL",
+      "mean_return": 0.0003561937,
+      "median_return": 0.0003046658,
+      "return_std": 0.0019810495,
+      "annualized_vol": 0.3708321481,
+      "atr_percent": 0.2527759374,
+      "adx": 29.0958878658,
+      "rsi": 61.378940303,
+      "trend_slope": 0.0022809156,
+      "close_position_in_range": 0.5593361837,
+      "volume_zscore": 0.3080492454,
+      "avg_duration": 12.8596059113,
+      "avg_duration_hours": 3.2149014778,
+      "median_duration": 5.0,
+      "max_duration": 126.0,
+      "n_obs": 5222,
+      "pct_obs": 0.1312489004,
+      "n_spells": 406,
+      "mean_volume": 1157.5036071712,
+      "interpretation": "ADX 29.1 >= 25 with positive mean return +0.0356%/bar and EMA slope +0.00228 -> directional trend"
+    },
+    {
+      "state": 1,
+      "label": "Sideways / Range",
+      "regime_key": "SIDEWAYS",
+      "mean_return": 0.0001260226,
+      "median_return": 0.0001175816,
+      "return_std": 0.0006776703,
+      "annualized_vol": 0.1268529292,
+      "atr_percent": 0.0970691521,
+      "adx": 25.6058369151,
+      "rsi": 60.0719215325,
+      "trend_slope": 0.0008641656,
+      "close_position_in_range": 0.5451824369,
+      "volume_zscore": -0.0591361462,
+      "avg_duration": 12.7693836978,
+      "avg_duration_hours": 3.1923459245,
+      "median_duration": 8.0,
+      "max_duration": 142.0,
+      "n_obs": 12849,
+      "pct_obs": 0.3229446804,
+      "n_spells": 1006,
+      "mean_volume": 384.6439219375,
+      "interpretation": "ADX 25.6 shows directional movement but the net drift is inside the +/-0.01500% deadband -> no net trend"
+    },
+    {
+      "state": 2,
+      "label": "Low Volatility",
+      "regime_key": "LOW_VOL",
+      "mean_return": -7.33891e-05,
+      "median_return": -6.01168e-05,
+      "return_std": 0.0006880272,
+      "annualized_vol": 0.1287916383,
+      "atr_percent": 0.098230265,
+      "adx": 21.1964273112,
+      "rsi": 44.2189142674,
+      "trend_slope": -0.0004796274,
+      "close_position_in_range": 0.4704121741,
+      "volume_zscore": -0.0593042666,
+      "avg_duration": 12.2606907895,
+      "avg_duration_hours": 3.0651726974,
+      "median_duration": 8.0,
+      "max_duration": 123.0,
+      "n_obs": 14897,
+      "pct_obs": 0.37441878,
+      "n_spells": 1216,
+      "mean_volume": 389.5238595702,
+      "interpretation": "annualized vol 12.9% is only 0.63x the cross-state median with ADX 21.2 -> compressed range"
+    },
+    {
+      "state": 3,
+      "label": "Bear Trend",
+      "regime_key": "BEAR",
+      "mean_return": -0.0003781556,
+      "median_return": -0.0003273608,
+      "return_std": 0.0015007739,
+      "annualized_vol": 0.28092949,
+      "atr_percent": 0.1891182325,
+      "adx": 33.9654206615,
+      "rsi": 34.0495070499,
+      "trend_slope": -0.0025420955,
+      "close_position_in_range": 0.4286752025,
+      "volume_zscore": 0.1950557726,
+      "avg_duration": 12.0762411348,
+      "avg_duration_hours": 3.0190602837,
+      "median_duration": 6.0,
+      "max_duration": 113.0,
+      "n_obs": 6819,
+      "pct_obs": 0.1713876392,
+      "n_spells": 564,
+      "mean_volume": 837.3395315712,
+      "interpretation": "ADX 34.0 >= 25 with negative mean return -0.0378%/bar and EMA slope -0.00254 -> directional trend"
+    }
+  ],
+  "note": "Labels are inferred from measured state statistics, never assumed from state indices."
+}

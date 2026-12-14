@@ -1,0 +1,57 @@
+# =============================================================================
+# Core numerics
+# =============================================================================
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+scikit-learn>=1.3
+
+# =============================================================================
+# HMM
+# =============================================================================
+hmmlearn>=0.3.2
+
+# =============================================================================
+# Config / IO
+# =============================================================================
+PyYAML>=6.0
+joblib>=1.3
+pyarrow>=12.0
+
+# =============================================================================
+# Visualization / dashboard
+# =============================================================================
+matplotlib>=3.7
+plotly>=5.18
+streamlit>=1.30
+# Imported directly by app/streamlit_app.py to pin chart date formats. Altair ships
+# with Streamlit, but relying on a transitive dependency is fragile.
+altair>=5.0
+
+# =============================================================================
+# Testing
+# =============================================================================
+pytest>=7.4
+
+# =============================================================================
+# Volatility forecasting: GARCH(1,1) and GJR-GARCH (page: Volatility Forecast)
+# =============================================================================
+# Required by src/volatility/models.py.  Without it, the GARCH-family models are
+# reported as failed in the run metadata and the other models continue.
+arch>=5.0
+
+# =============================================================================
+# Change detection: PELT online/offline segmentation (page: Change detection)
+# =============================================================================
+ruptures>=1.1.8
+
+# =============================================================================
+# Trend intelligence: tabular gradient-boosting benchmarks (page: Trend Intelligence)
+# =============================================================================
+# Used by src/trend_intelligence/models.py.  A family that is not installed is
+# reported as a failed fit in the experiment metadata; the persistence baseline
+# and any installed family still run.  PyTorch (optional TCN/LSTM) is not listed
+# because it is large and disabled by default.
+lightgbm>=4.0
+xgboost>=2.0
+catboost>=1.2

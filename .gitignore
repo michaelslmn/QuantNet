@@ -1,0 +1,69 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ---- Virtual environments ----
+.venv/
+venv/
+env/
+ENV/
+
+# ---- Jupyter ----
+.ipynb_checkpoints/
+
+# ---- Data (keep the folder, ignore the payload) ----
+data/*
+!data/.gitkeep
+data/**/*.csv
+data/**/*.parquet
+
+# ---- Model artifacts ----
+models/*.pkl
+models/*.joblib
+
+# ---- Outputs ----
+outputs/*.csv
+outputs/*.json
+outputs/figures/*.png
+outputs/figures/*.html
+outputs/logs/*.log
+
+# ---- Secrets / local overrides ----
+.env
+config/local.yaml
+config/*.local.yaml
+
+# ---- Editors / OS ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- Streamlit ----
+.streamlit/secrets.toml
+
+# ---- Local/generated junk (project-specific) ----
+.pytest_cache/
+outputs/
+!outputs/.gitkeep
+outputs_smoke/
+*.log
+*.parquet
+*.parquet.meta.json
+prof_er.*
+pytest*.txt
+pytest_*.txt
+wf*.txt
+all_tests.txt
+full.txt
+~$*
+*.tmp
+nul

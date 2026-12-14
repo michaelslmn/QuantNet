@@ -1,0 +1,1301 @@
+﻿# =============================================================================
+# BTC/USDT HMM Market Regime Detector - Default Configuration
+# =============================================================================
+# Every value here can be overridden from the CLI (train.py / detect.py).
+# =============================================================================
+
+project:
+  name: btc_hmm_regime
+  seed: 42
+  timezone: UTC
+
+# -----------------------------------------------------------------------------
+# 1. Data
+# -----------------------------------------------------------------------------
+data:
+  # Synthetic by default: the generator plants genuine directional drift, so the
+  # pipeline can be exercised end to end and the regimes are known. Swap in
+  # --data data/BTCUSDT_binance-futures_15m.parquet for real BTCUSDT futures.
+  path: data/btcusdt_15m.csv            # .csv or .parquet
+  timeframe: 15m                      # native candle size
+  timestamp_col: timestamp
+  open_col: open
+  high_col: high
+  low_col: low
+  close_col: close
+  volume_col: volume
+  # If the raw timestamps are naive, they are localized to `naive_tz` and then
+  # converted to `timezone`. If they are tz-aware, they are converted to `timezone`.
+  naive_tz: UTC
+  timezone: UTC
+  # Optional explicit load window (inclusive-exclusive). null = use everything.
+  start: null
+  end: null
+  # Drop rows with NaN in OHLCV after feature engineering is impossible to fix.
+  drop_invalid_ohlc: true
+
+# -----------------------------------------------------------------------------
+# 2. Multi-timeframe windows (in 15m bars) - computed causally from 15m data
+# -----------------------------------------------------------------------------
+timeframes:
+  base: 15m
+  windows:
+    1h: 4
+    3h: 12
+    6h: 24
+    # Slow context used by ADX/EMA100 -> still fully causal
+    24h: 96
+
+# -----------------------------------------------------------------------------
+# 3. Feature engineering
+# -----------------------------------------------------------------------------
+features:
+  # Master switches (as requested in the brief)
+  returns: true
+  volatility: true
+  trend: true
+  momentum: true
+  range: true
+  volume: true
+  adx: true
+
+  # Detailed toggles
+  detail:
+    log_return_15m: true
+    returns_1h: true
+    returns_3h: true
+    returns_6h: true
+
+    realized_vol_1h: true
+    realized_vol_3h: true
+    realized_vol_6h: true
+    atr: true
+    atr_percent: true
+
+    ema: true
+    ema_slope: true
+    price_vs_ema: true
+
+    rsi: true
+    roc: true
+    macd: true
+
+    high_low_range: true
+    close_position_in_range: true
+
+    volume_change: true
+    volume_zscore: true
+
+    adx: true
+
+  # Indicator parameters
+  params:
+    ema_fast: 20
+    ema_mid: 50
+    ema_slow: 100
+    ema_slope_lookback: 8
+    rsi_period: 14
+    roc_period: 12
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+    atr_period: 14
+    adx_period: 14
+    volume_zscore_window: 96
+    range_zscore_window: 96
+
+  # Columns produced by these blocks that are *evidence* (used by the
+  # interpreter) but NOT fed into the HMM (they are price-level or
+  # non-stationary, or they duplicate a fed feature).
+  excluded_from_hmm:
+    - ema_20
+    - ema_50
+    - ema_100
+    - high_low_range
+    - atr_raw
+    - volume_sma
+
+  # Keep only these in the HMM input if non-empty (null = use all computed)
+  include: null
+  exclude: null
+
+  # Final guard: drop the first `warmup_bars` rows (NaN from indicator warm-up)
+  warmup_bars: 200
+
+# -----------------------------------------------------------------------------
+# 4. Scaling
+# -----------------------------------------------------------------------------
+scaling:
+  method: standard            # standard | robust | minmax | none
+  # Optional hard winsorization applied *before* scaling, using train-only limits
+  winsorize_z: 8.0           # null disables
+  # IMPORTANT: in walk-forward the scaler is refit on each training slice only.
+  strict: true
+
+# -----------------------------------------------------------------------------
+# 5. HMM model
+# -----------------------------------------------------------------------------
+hmm:
+  covariance_type: full       # full | diag | tied | spherical
+  n_components: 4             # final chosen number of states
+  candidate_states: [2, 3, 4, 5, 6]
+  n_iter: 300
+  tol: 1.0e-4
+  min_covar: 1.0e-3
+  random_state: 42
+  # Multi-start: hmmlearn is non-convex, so we restart from several seeds and
+  # keep the best log-likelihood. Prevents "lucky/unlucky" local optima.
+  # The 1st restart is cold; the rest warm-start from the best solution so far,
+  # which reaches the same likelihood ~100x faster than another cold start.
+  n_init: 5
+  # Fit the candidate state counts in parallel processes. 1 disables joblib.
+  # Set to -1 to use all cores. Costs RAM: each worker holds its own copy of the
+  # scaled matrix plus a full-covariance model.
+  parallel_n_jobs: 1
+  # Overfitting guard: warn unless the training slice has at least this many rows per
+  # free parameter. A 4-state full-covariance model on 26 features needs ~1,530
+  # parameters, so the default warns below ~30k training bars.
+  min_rows_per_parameter: 20
+  # Turn the guard above into a hard error instead of a warning.
+  strict_sample_guard: false
+  # A state occupying less than this share of training samples is flagged.
+  min_state_occupancy_pct: 0.02
+  # A state whose mean run-length is below this is flagged as unstable.
+  min_avg_duration_bars: 4
+  # Selection rule used to justify the final n_components.
+  selection_rule: balanced   # balanced | bic | aic | manual
+  # Refit the production model on ALL history after the held-out evaluation, so that
+  # live detection uses every candle available. Research conclusions still come from
+  # the walk-forward and the held-out segment.
+  refit_on_full_history: true
+
+# -----------------------------------------------------------------------------
+# 6. Regime interpretation thresholds (transparent, editable)
+# -----------------------------------------------------------------------------
+interpretation:
+  # Directional bias: deadband around zero on the state's mean 15m log return
+  trend_deadband: 0.00015     # ~0.015% per 15m bar
+  # "High" ADX
+  adx_trending: 25.0
+  adx_strong: 40.0
+  # Volatility split: state vol vs. the cross-state median vol
+  vol_high_ratio: 1.20
+  vol_low_ratio: 0.80
+  # Close position in candle range
+  close_pos_bull: 0.60
+  close_pos_bear: 0.40
+  # Volume confirmation
+  volume_z_significant: 0.50
+
+# -----------------------------------------------------------------------------
+# 7. Detection
+# -----------------------------------------------------------------------------
+detection:
+  # Minimum posterior probability required to publish a regime
+  min_confidence: 0.00
+  # If top-1 minus top-2 < this, mark confidence as "ambiguous"
+  ambiguity_gap: 0.15
+  # Rolling candle buffer retained for the live feature stage. Fixed-window features
+  # are exact at any size; recursive indicators (EMA/RSI/ATR/ADX) truncate with an
+  # error bounded by (1-alpha)^m. 2000 bars ~= 20.8 days -> relative error < 1e-8.
+  history_bars: 2000
+
+# -----------------------------------------------------------------------------
+# 8. Walk-forward validation (out-of-sample, live-safe)
+# -----------------------------------------------------------------------------
+walk_forward:
+  enabled: true
+  # Share of history used for the FIRST training slice. Resolved against the real
+  # row count at run time, so the split cannot silently drift when the data changes.
+  # Set `initial_train_size` instead if you want an absolute bar count (it wins).
+  initial_train_fraction: 0.70
+  # Absolute floor for the first training slice, whatever the fraction resolves to.
+  minimum_train_bars: 4000
+  # Legacy absolute override. null = derive from initial_train_fraction.
+  initial_train_size: null
+  # Bars between consecutive out-of-sample readings. 1 = score every single bar.
+  # `step` is the legacy spelling and is still accepted.
+  test_step: 1
+  step: null
+  # Refit the HMM every N bars. Between refits the fitted model is carried forward
+  # and only the filter advances, which is what a live process would do.
+  retrain_every: 96
+  # Expanding (true) or rolling fixed-length (false) training window
+  expanding: true
+  # Do we refit the scaler each retrain? Should be true for strict purity.
+  refit_scaler: true
+  # Re-map state indices across retrains so labels are comparable over time
+  align_states: true
+  # Walk-forward is a refit loop, so it uses a reduced restart budget.
+  n_init: 2
+  n_iter: 150
+  # Warm-start each refit from the previous fold's solution. DEFAULT OFF on purpose:
+  # walk_forward.refit_scaler=true gives every fold its own scaler, so the previous
+  # fold's means/covariances live in different units and are not a valid starting
+  # point. (The warm restarts *inside* a single fit share one scaler and are always
+  # warm-started - that is where the large speed-up comes from.)
+  warm_start: false
+  # Hard cap on the number of folds (retraining is the expensive part). 0 = no cap,
+  # i.e. score every remaining bar as the brief requires. The presets below cap it
+  # for smoke/colab runtimes.
+  max_folds: 0
+
+# -----------------------------------------------------------------------------
+# 8b. Regime persistence (HSMM / Non-Homogeneous HSMM duration models)
+# -----------------------------------------------------------------------------
+hsmm:
+  # Duration distribution fitted to historical regime segments.
+  # negative_binomial | poisson | empirical
+  duration_distribution: negative_binomial
+  # Hard cap on modelled regime duration in bars (72h at 15m = 288 bars).
+  max_duration_bars: 288
+  min_duration_bars: 1
+  # Persistence horizons in bars, evaluated as P(regime[t+k] == regime[t]).
+  horizons: [1, 4, 8, 12, 24, 48, 96]
+  # Walk-forward evaluation of persistence forecasts (never random splits).
+  walk_forward:
+    train_window_bars: 100000
+    test_stride: 24
+    retrain_frequency: 96
+  # Covariates for the non-homogeneous hazard/transition models.
+  covariates:
+    - regime_age
+    - standardized_return
+    - realized_vol
+    - momentum
+    - trend_strength
+    - hmm_confidence
+    - cusum_score
+    - bocpd_probability
+  hazard_model: cloglog
+  transition_model: multinomial_logit
+  l2: 1.0
+
+# -----------------------------------------------------------------------------
+# 9. Future-outcome evaluation (EVALUATION ONLY - never used for prediction)
+# -----------------------------------------------------------------------------
+evaluation:
+  future_horizons:
+    1h: 4
+    3h: 12
+    6h: 24
+  # Use FILTERED regimes (live-safe) for the economic-association study
+  state_source: filtered
+  # Final untouched segment reserved for out-of-sample evaluation. null = auto
+  # (min(5000, 20% of the feature rows)). The state-count comparison and the
+  # model-selection decision are made WITHOUT this segment.
+  holdout_bars: null
+
+# -----------------------------------------------------------------------------
+# 10b. Walk-forward validation layer (post-hoc; never feeds a prediction)
+# -----------------------------------------------------------------------------
+# Every knob here controls *reporting*, not inference. Changing one cannot change a
+# regime, because the validation functions only read the already-fixed prediction
+# stream.
+validation:
+  # Forward horizons in 15m bars. 24bars = 6h is the canonical window; 96bars = 24h.
+  horizons:
+    1bar: 1
+    4bars: 4
+    12bars: 12
+    24bars: 24
+    96bars: 96
+  canonical_horizon: 24bars
+  # Block-bootstrap resamples for the 95% intervals on forward means.
+  bootstrap_n_boot: 1000
+  bootstrap_seed: 42
+  # Number of truncation cut points used by the non-repainting test.
+  leakage_points: 5
+  # Score the four transparent baselines on the same bars/window.
+  run_baselines: true
+  run_leakage_test: true
+  # Baselines: ema_trend, adx_di, volatility, return_momentum
+  baseline_vol_window: 4
+  baseline_trend_window: 24
+  baseline_trend_deadband: 0.0015
+
+# -----------------------------------------------------------------------------
+# 10. Outputs
+# -----------------------------------------------------------------------------
+outputs:
+  dir: outputs
+  figures_dir: outputs/figures
+  model_path: models/hmm_model.pkl
+  scaler_path: models/feature_scaler.pkl
+  feature_config_path: models/feature_config.yaml
+  regime_labelling_path: models/regime_labelling.json
+  metadata_path: outputs/experiment_metadata.json
+  # csv exports
+  predictions_csv: outputs/regime_predictions.csv
+  statistics_csv: outputs/regime_statistics.csv
+  transition_matrix_csv: outputs/transition_matrix.csv
+  model_comparison_csv: outputs/model_comparison.csv
+  walk_forward_csv: outputs/walk_forward_predictions.csv
+  regime_profiles_csv: outputs/regime_profiles.csv
+  future_outcomes_csv: outputs/future_outcomes.csv
+  data_quality_csv: outputs/data_quality_report.json
+  # Dedicated directory for the walk-forward validation artefacts + report.
+  # Contains hmm_walk_forward_predictions.csv, hmm_walk_forward_summary.csv,
+  # hmm_transition_matrix.csv, hmm_confidence_buckets.csv,
+  # hmm_regime_statistics.csv, hmm_leakage_test.csv,
+  # hmm_bootstrap_results.csv and hmm_walk_forward_report.json.
+  validation_dir: outputs/walk_forward
+  validation_figures_dir: outputs/walk_forward/figures
+  save_figures: true
+  # Change-detection artefacts live in their own tree so a detector run can never
+  # overwrite an HMM run.
+  change_detection_dir: outputs/change_detection
+  change_detection_figures_dir: outputs/change_detection/figures
+
+# -----------------------------------------------------------------------------
+# 11. Change detection (CUSUM + BOCPD)
+# -----------------------------------------------------------------------------
+# Independent online change-point detectors running *alongside* the HMM, never
+# replacing it. Everything below is a knob; none of it is fitted to the final
+# out-of-sample period.
+change_detection:
+  # Which prepared input the detectors read. All three are benchmarked on
+  # synthetic data and then on BTCUSDT 15m OOS -- no default is claimed best.
+  #   log_return_1          - one-bar log return
+  #   realized_vol        - trailing realized volatility (non-negative, so CUSUM's
+  #                         negative accumulator is largely inert by construction)
+  #   standardized_return - return / causal trailing volatility
+  input_name: standardized_return
+  # Input used for threshold selection only. Never the final OOS period.
+  selection_input_name: log_return_1
+  # Measured per-input overrides, layered on top of the blocks below. Only values that
+  # genuinely differ are listed. See CUSUMParams.center_window for the measurement.
+  input_overrides:
+    realized_vol:
+      cusum:
+        center_window: 512
+  # Lookback for the causal volatility in the standardization, in 15m bars.
+  vol_window: 96
+  # No detector may fire until it has this many observations. The prior on a single
+  # observation is extremely permissive, so without this the first bars alarm.
+  min_observations: 96
+  # --- CUSUM ---
+  cusum:
+    h: 5.0                 # decision threshold, in units of the standardized input
+    # Slack allowance, also in standardized units. The textbook h/2 = 2.5 is exactly the
+    # size of the shift it is meant to catch, which cancels the drift and gives a mean
+    # detection delay of 267 bars against 3.5 for k=1.25. See CUSUMParams.k for the table.
+    k: 1.25
+    cooldown_bars: 12      # bars after an alarm during which alarms are suppressed
+    mode: two_sided        # two_sided | positive | negative
+    reset_both_on_alarm: true
+    # Divisor that puts `h` and `k` into standard-deviation units. Null means "estimate it
+    # from the first `scale_prefix_window` bars and then freeze it". The freeze is the whole
+    # point: a *trailing* sd grows toward a new regime and cancels the excursion CUSUM is
+    # measuring. Measured detection delay on a +2.5sd mean shift in standardized_return:
+    # 62 bars with a 96-bar trailing sd, 240 with 256, 456 with 512, 25 frozen, and no
+    # response at all at 1024. The longest window gave the worst detector.
+    input_scale: null
+    fit_scale: true
+    scale_prefix_window: 256
+    # Subtracting a trailing mean. Needed ONLY for a non-centred input: realized_vol is
+    # non-negative, so uncentred its positive accumulator ramps without bound and it alarmed
+    # 46 times per 600 bars on *every* scenario, stationary included.
+    # Leave null for log_return_1 and standardized_return -- a centring window near the
+    # shift length absorbs the shift (measured: mean-shift alarms 17 -> 0).
+    center_window: null
+  # --- BOCPD ---
+  bocpd:
+    # ~1/hazard is the expected run length in bars. h=0.01 => 100 bars = 25h.
+    hazard: 0.01
+    # Set expected_run_length instead of hazard if you prefer the legible unit.
+    expected_run_length: null
+    hazard_mode: constant  # constant | linear_in_run_length
+    max_hazard: 0.5        # cap for the run-length-dependent hazard
+    max_run_length: 512    # O(max_run_length) per bar; caps the reportable run length
+    # Measured default, NOT the textbook 0.5 -- see BOCPDParams for the full
+    # calibration table. The honest summary: at 0.05, BOCPD hits 10/10 variance
+    # shifts but only 7/10 mean shifts, at a 0.73% stationary false-alarm rate.
+    # Variance shifts keep contradicting every run hypothesis at once, whereas a
+    # mean shift is absorbed as soon as the run adapts to the new mean. That is why
+    # the engine confirms CUSUM and BOCPD against each other instead of trusting one.
+    change_threshold: 0.05
+    predictive: normal_inverse_gamma   # normal_inverse_gamma | gaussian
+    growth_probability: likelihood_ratio
+    prior_alpha: 1.0
+    prior_beta: 1.0
+    prior_mu: 0.0
+    prior_kappa: 1.0
+    prior_var: 1.0
+    # The textbook NIG(1,1,0,1) prior has a predictive sd of ~1.41, which is only right
+    # for an already-standardized series. Measured on log_return_1 (sd ~0.016) that
+    # mismatch yields zero BOCPD alarms on a 2.5-sd shift. With this on, the prior's
+    # location and scale are estimated from the first 256 bars (causal, fixed thereafter).
+    # Set false to use the configured prior verbatim.
+    fit_prior: true
+    prior_prefix_window: 256
+    prior_strength: 4.0
+  # --- Confirmation engine ---
+  engine:
+    # How far apart the two alarms may be and still corroborate each other. BOCPD
+    # fires immediately at a change; CUSUM accumulates and fires seconds later, so
+    # matching is symmetric rather than CUSUM-then-BOCPD.
+    agreement_window_bars: 8
+    # Evaluation-only: when scoring a confirmed change against HMM transitions, how
+    # many bars either side count as a match.
+    hmm_transition_tolerance_bars: 4
+    # Debounce on reported events so one real shift is not a burst of rows.
+    min_separation_bars: 12
+    require_direction_agreement: true
+  # --- PELT (offline + causal trailing-window walk-forward) ---
+  # PELT is a batch segmenter (ruptures) offered as an additional detector, never a
+  # replacement: it answers "where should this history be cut into homogeneous segments?"
+  # rather than "has the series just changed?". Two modes stay strictly apart:
+  #   * offline = one full-interval run, every breakpoint retrospective/historical;
+  #   * causal  = walk-forward trailing windows, append-only records, provisional events
+  #               that become confirmed only after repeated reaffirmation within tolerance.
+  pelt:
+    # Columns to feed PELT. One name for univariate (log_return_1 | realized_vol |
+    # standardized_return), a list of two for the multivariate combination (scaled by a
+    # causal warm-up-then-frozen estimate so no column dominates the segment cost).
+    features: [standardized_return]
+    # Cost model, validated against the installed ruptures: l1 | l2 | rbf. An unavailable
+    # model is a hard error, never a silent substitution.
+    cost_model: l2
+    # Penalty per extra segment, in the units of the chosen features. Meaningful only
+    # relative to the input scale, so the value actually used is recorded on every event.
+    penalty: 20.0
+    # Smallest allowed segment in bars.
+    min_size: 96
+    # Candidate breakpoint grid spacing. jump > 1 is an approximation to the full search.
+    jump: 5
+    # Causal mode: trailing window in bars. 96 = 24h at 15m.
+    window_length: 768
+    # Bars between causal evaluations (a fresh PELT per bar is needlessly expensive).
+    eval_frequency: 48
+    # How far the most recent breakpoint may move between evaluations and still count as
+    # the same event, and how many consecutive reaffirmations promote it to confirmed.
+    confirmation_tolerance_bars: 8
+    confirmation_min_evals: 3
+    # Multivariate scaling warm-up (bars), causal then frozen.
+    scale_prefix_window: 256
+    # Pairing window when comparing PELT breakpoints with CUSUM/BOCPD events (bars).
+    matching_window_bars: 8
+    # Dedicated artifact directory; every run gets a new experiment id, never overwritten.
+    output_dir: outputs/change_detection/pelt
+  # --- Benchmark runs ---
+  benchmark:
+    seeds: 5
+    synthetic_bars: 2000
+    synthetic_cut: 1000
+    # Parameters are selected on a development split, then locked. The final OOS
+    # period is scored once with the locked values and never tuned against.
+    development_fraction: 0.6
+    # The three benchmarked inputs.
+    inputs: [log_return_1, realized_vol, standardized_return]
+    # Scores these change-point locations in the synthetic battery.
+    synthetic_scenarios:
+      - stationary
+      - mean_shift_up
+      - mean_shift_down
+      - variance_shift
+      - volatility_trend
+  # --- Real BTCUSDT 15m benchmark ---
+  # The OOS holdout is 5,000 bars ~= 52 days. Event-level precision and recall on
+  # that window are statistically very weak; the runner reports bootstrap intervals
+  # rather than point estimates, and says so in the artefacts.
+  oos:
+    data_path: data/BTCUSDT_binance-futures_15m.parquet
+    hmm_predictions_path: outputs/real_futures/holdout_predictions.csv
+    # Held out entirely; nothing below is tuned against it.
+    min_oos_bars: 1000
+
+# -----------------------------------------------------------------------------
+# 12. Volatility forecasting (Timeline overlay + Volatility Forecast page)
+# -----------------------------------------------------------------------------
+# Every value is read by src/volatility/config.py and validated with a
+# field-specific error.  Nothing here is written by the application.
+#
+# Units: returns are one-bar log returns; variance is fraction^2; a horizon
+# target is the *sum* of h squared returns; volatility is sqrt(variance); the
+# annualised figure uses sqrt(mean per-bar variance * annualization_bars).
+volatility_forecast:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  # Forecast horizons, in 15-minute bars. Primary research horizon is 6h (24 bars).
+  horizons_bars:
+    15m: 1
+    30m: 2
+    1h: 4
+    2h: 8
+    4h: 16
+    6h: 24
+    12h: 48
+    24h: 96
+  primary_horizon: 6h
+  # 365 days * 24 hours * 4 bars/hour.
+  annualization_bars: 35040
+
+  data:
+    # Timestamps are validated against the configured bar size before anything is
+    # fitted.  A gap wider than max_gap_bars makes an "h-bar" horizon ambiguous and
+    # is refused (the report names the timestamp); smaller gaps are reported and
+    # the target remains a sum over the next h *observed* bars.
+    require_regular_spacing: true
+    max_gap_bars: 4
+
+  features:
+    # HAR scales: 1h / 6h / 24h at 15m.  Each is a trailing mean squared return
+    # (per-bar variance), which keeps the three regressors in the same unit.
+    har_windows_bars: [4, 24, 96]
+    realized_vol_window_bars: 96
+    min_history_bars: 512
+
+  baseline:
+    # Mandatory comparator: trailing mean squared return over this many bars.
+    lookback_bars: 96
+
+  realized:
+    estimators: [close, bipower, parkinson, garman_klass, rogers_satchell]
+    primary: close
+    quarticity_window_bars: 96
+    min_estimator_coverage: 0.8
+
+  garch:
+    enabled: true
+    p: 1
+    q: 1
+    mean: Constant
+    dist: normal
+    # Returns are multiplied by 100 before fitting; variances are divided by 1e4.
+    scaling: percent
+    min_observations: 500
+
+  gjr_garch:
+    enabled: true
+    o: 1
+
+  egarch:
+    enabled: false
+    p: 1
+    o: 1
+    q: 1
+    dist: normal
+
+  figarch:
+    enabled: false
+    p: 1
+    q: 1
+    dist: normal
+    truncation: 1000
+
+  har:
+    enabled: true
+    ridge_lambda: 1.0e-6
+    min_train_rows: 512
+
+  regime:
+    enabled: true
+    n_components: 4
+    covariance_type: full
+    n_iter: 150
+    n_init: 2
+    # Bars used to fit the HMM parameters before the first forecast origin.  The
+    # forward filter then advances causally; only filtered posteriors are used.
+    burnin_bars: 1500
+    # null = fit once on the burn-in window and never refit.  A number refits at
+    # that cadence; each refit only writes probabilities for rows at/after itself.
+    refit_every_bars: null
+    include_age: true
+    probability_floor: 1.0e-6
+
+  lstm:
+    # Optional and off by default.  Set enabled: true only if PyTorch is present;
+    # the page reports an explicit failure otherwise and the other models continue.
+    enabled: false
+    kind: lstm
+    seq_len: 24
+    hidden: 16
+    epochs: 30
+    patience: 5
+
+  direction:
+    enabled: true
+    min_train_rows: 512
+    neutral_band: 0.0
+  spike:
+    enabled: true
+    quantile: 0.95
+    min_history: 200
+    min_train_rows: 512
+  contraction:
+    enabled: true
+    quantile: 0.20
+    min_history: 200
+    min_train_rows: 512
+  regime_classification:
+    enabled: true
+    classes: [LOW, MEDIUM, HIGH, EXTREME]
+    quantiles: [0.5, 0.75, 0.9]
+    min_train_rows: 512
+  vol_of_vol:
+    enabled: true
+    window_bars: 96
+  intraday:
+    enabled: true
+  asymmetry:
+    enabled: true
+    lags: [1, 2, 4, 8]
+  long_memory:
+    enabled: true
+    acf_lags: [1, 4, 24, 96]
+  ensemble:
+    enabled: false
+    weighting: validation
+    min_component_samples: 30
+
+  walk_forward:
+    initial_train_bars: 4000
+    min_train_bars: 1000
+    train_window: expanding        # expanding | fixed
+    max_train_bars: null
+    # Refit parameters every 7 days; issue a forecast every 6 hours.  These are
+    # deliberately separate: refitting is expensive, forecasting is not.
+    refit_every_bars: 672
+    forecast_every_bars: 24
+    # Hard cap on the number of origins actually run.  When the cap binds, the
+    # most recent contiguous origins are kept and the truncation is recorded in
+    # metadata (never silently sampled).
+    max_origins: 400
+    warmup_bars: 512
+
+  evaluation:
+    min_samples: 30
+    qlike_epsilon: 1.0e-12
+    # Circular block bootstrap: block length >= the scored horizon.
+    bootstrap_reps: 1000
+    bootstrap_block_bars: 24
+    seed: 42
+    volatility_level_bins: 3
+    # A relative QLIKE improvement smaller than this is not called material.
+    min_relative_improvement: 0.02
+    quantile_low: 0.1
+    quantile_high: 0.9
+
+  artifacts:
+    dir: outputs/volatility_forecast
+    ledger_file: ledger.parquet
+    evaluations_file: evaluations.parquet
+    experiments_subdir: experiments
+
+  runtime:
+    max_seconds: 1800
+    on_model_failure: continue     # continue | fail
+    # Latest-candle auto-refresh fits on a trailing slice instead of the full
+    # history.  This must be at least features.min_history_bars; 15,000 bars is
+    # ~156 days of 15m data and keeps page loads responsive.
+    auto_refresh_window_bars: 15000
+
+# -----------------------------------------------------------------------------
+# 11. Trend Strength Intelligence
+# -----------------------------------------------------------------------------
+# Read by src/trend_intelligence/config.py and validated field by field.  Nothing
+# in the application writes this block.
+#
+# Conventions: a row stamped T is the candle that closed at T; the score is a
+# unitless 0-100 index (not a probability); direction (BULL/BEAR/NEUTRAL) is a
+# separate variable from strength.  All horizons are bars of the configured
+# timeframe, and every probability is in [0, 1].  Only
+# {weakening, stable, strengthening} and {continuation, reversal, ranging} are
+# mutually exclusive sets.
+trend_intelligence:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  horizons_bars:
+    15m: 1
+    30m: 2
+    1h: 4
+    2h: 8
+    4h: 16
+    6h: 24
+    12h: 48
+    24h: 96
+  primary_horizon: 6h
+
+  data:
+    require_regular_spacing: true
+    # A gap wider than this makes an "h-bar" horizon ambiguous and is refused.
+    max_gap_bars: 4
+    # Minimum history before indicators are considered usable.
+    min_history_bars: 512
+
+  indicators:
+    adx_period: 14
+    adxr_period: 14
+    aroon_period: 25
+    efficiency_window: 20
+    choppiness_period: 14
+    ema_fast: 20
+    ema_slow: 50
+    slope_lookback: 8
+    r2_window: 48
+    persistence_window: 24
+    displacement_window: 24
+    atr_period: 14
+
+  score:
+    # Weights are normalised to sum to 1.  They are a modelling choice, not truth:
+    # these indicators are correlated measurements of the same latent behaviour.
+    weights:
+      adx: 0.14
+      adxr: 0.10
+      aroon: 0.10
+      efficiency: 0.16
+      choppiness: 0.10
+      ema_separation: 0.10
+      slope_atr: 0.10
+      r_squared: 0.08
+      persistence: 0.06
+      directional_movement: 0.03
+      displacement: 0.03
+    # Saturating scales for the unbounded components.
+    adx_full_scale: 50.0
+    adxr_full_scale: 50.0
+    ema_separation_scale: 0.01
+    slope_atr_scale: 0.15
+    displacement_scale: 1.5
+    # |weighted direction vote| below this is NEUTRAL (the ranging definition).
+    neutral_band: 0.15
+    direction_weights:
+      ema_separation: 0.30
+      slope_atr: 0.25
+      directional_movement: 0.20
+      aroon: 0.15
+      displacement: 0.10
+
+  classification:
+    categories: [Very Weak, Weak, Moderate, Strong, Very Strong]
+    # Used only when calibration is disabled or there is too little training data.
+    thresholds: [20.0, 40.0, 60.0, 80.0]
+    # The production cut points are the training quantiles below, frozen before
+    # the first out-of-sample origin.  Refitting them mid-run is off by default.
+    calibrate_on_training: true
+    calibration_quantiles: [0.2, 0.4, 0.6, 0.8]
+    refit_thresholds: false
+    strong_categories: [Strong, Very Strong]
+
+  targets:
+    # |score(t+h) - score(t)| >= this defines strengthening / weakening.
+    strength_change_threshold: 5.0
+    # A change at least this large is used for the "material" directional metric.
+    material_change_threshold: 10.0
+    # Category treated as ranging for the display label.
+    ranging_category: Very Weak
+    # A bar counts as "trending" for forward persistence if score >= this.
+    persistence_threshold: 60.0
+
+  regime:
+    # Independent, causal HMM used only as optional context.  It is fitted on an
+    # early burn-in window and advanced with the forward filter; the smoother is
+    # never used and the HMM labels are never equated with trend labels.
+    enabled: true
+    n_components: 4
+    covariance_type: diag
+    n_iter: 100
+    n_init: 2
+    burnin_bars: 2000
+    # null = fit once on the burn-in and never refit.
+    refit_every_bars: null
+
+  models:
+    persistence:
+      enabled: true
+    lightgbm:
+      enabled: true
+      n_estimators: 200
+      learning_rate: 0.05
+      num_leaves: 31
+      min_child_samples: 40
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+    xgboost:
+      enabled: true
+      n_estimators: 200
+      max_depth: 4
+      learning_rate: 0.05
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      min_child_weight: 5
+    catboost:
+      enabled: true
+      iterations: 250
+      depth: 4
+      learning_rate: 0.05
+      l2_leaf_reg: 3.0
+    # Same hyper-parameters as lightgbm, plus filtered HMM features.  The paired
+    # comparison against lightgbm is what decides whether the HMM adds value.
+    lightgbm_regime:
+      enabled: true
+    # Optional PyTorch families.  Disabled by default: they are slower, need a
+    # sequence dataloader per refit, and must not silently replace the tabular
+    # benchmarks.
+    tcn:
+      enabled: false
+      seq_len: 32
+      channels: 16
+      kernel_size: 3
+      dilations: [1, 2, 4]
+      epochs: 30
+      batch_size: 256
+      learning_rate: 0.001
+      patience: 5
+    lstm:
+      enabled: false
+      seq_len: 32
+      hidden: 32
+      layers: 1
+      epochs: 30
+      batch_size: 256
+      learning_rate: 0.001
+      patience: 5
+
+  walk_forward:
+    # First out-of-sample origin.  Training labels end at fit_origin - h, so this
+    # must exceed warm-up + the largest horizon (validated).
+    initial_train_bars: 8000
+    min_train_bars: 3000
+    train_window: expanding    # expanding | fixed
+    max_train_bars: null
+    # Refit parameters every 28 days (2688 bars); issue a forecast every hour.
+    refit_every_bars: 2688
+    forecast_every_bars: 4
+    # Deterministic even-spacing cap applied before any forecast is made.
+    max_origins: 4000
+    warmup_bars: 512
+    # Chronological tail of each training window held out for isotonic
+    # calibration and residual quantiles.  Never used for hyper-parameters.
+    calibration_fraction: 0.2
+    min_calibration_rows: 300
+
+  evaluation:
+    min_samples: 100
+    bootstrap_reps: 500
+    bootstrap_block_bars: 24
+    seed: 42
+    period_bins: 3
+    reliability_bins: 10
+    material_score_improvement: 0.5
+    material_brier_improvement: 0.005
+    cost_bps: 5.0
+    slippage_bps: 1.0
+    strong_probability: 0.5
+
+  api:
+    default_horizon: 6h
+    # A snapshot older than this many bars is flagged stale for consumers.
+    max_age_bars: 8
+
+  artifacts:
+    dir: outputs/trend_intelligence
+    ledger_file: predictions.parquet
+    outcomes_file: outcomes.parquet
+    experiments_subdir: experiments
+
+  runtime:
+    max_seconds: 2400
+    on_model_failure: continue     # continue | fail
+
+# -----------------------------------------------------------------------------
+# 11b. Expected return forecasting engine
+# -----------------------------------------------------------------------------
+# Forecasts ln(Close[t+h] / Close[t]) on 15-minute bars, causally and
+# walk-forward.  Zero / Ridge / LightGBM / XGBoost / LightGBM-quantile models
+# plus optional CatBoost and two ensembles.  Volatility (GARCH or HAR-RV) is
+# always horizon-aligned: a 6h return is paired with a 6h sigma.
+expected_return:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  horizons_bars:
+    1h: 4
+    6h: 24
+    12h: 48
+    24h: 96
+  primary_horizon: 6h
+
+  data:
+    require_regular_spacing: true
+    max_gap_bars: 4
+    min_history_bars: 1000
+
+  targets:
+    # |log return| <= this band is NEUTRAL.  Log-return units: 5 bps = 0.0005.
+    direction_neutral_bps: 5.0
+
+  features:
+    groups: [momentum, trend, volatility, regime, volume, time]
+    ema_fast: 20
+    ema_slow: 50
+    atr_period: 14
+    adx_period: 14
+    rsi_period: 14
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+    vol_windows: [4, 12, 24, 48, 96]
+    volume_window: 24
+
+  regime:
+    enabled: true
+    n_components: 4
+    n_iter: 100
+    n_init: 2
+    burnin_bars: 2000
+    # Refit the filtered HMM at this cadence; null = once, at the burn-in.
+    refit_every_bars: null
+
+  volatility:
+    # har = per-origin HAR-RV (fast); garch/gjr_garch = refreshed at each refit;
+    # auto = try GARCH, fall back to HAR.  All are horizon-aligned.
+    method: har
+    garch_window_bars: 4000
+    har_window_bars: 5000
+    har_windows_bars: [1, 4, 24, 96]
+    interval_coverage: 0.8
+
+  walk_forward:
+    initial_train_bars: 12000
+    min_train_bars: 4000
+    train_window: expanding          # expanding | rolling
+    max_train_bars: null
+    refit_every_bars: 8064
+    forecast_every_bars: 96
+    validation_fraction: 0.15
+    warmup_bars: 200
+    max_origins: 500
+
+  evaluation:
+    min_samples: 30
+    bootstrap_reps: 200
+    bootstrap_block_bars: 24
+    seed: 42
+    neutral_band_bps: 5.0
+    fee_bps: 5.0
+    slippage_bps: 1.0
+    strong_probability: 0.5
+    period_bins: 3
+
+  models:
+    zero:
+      enabled: true
+    ridge:
+      enabled: true
+      alpha: 1.0
+    lightgbm:
+      enabled: true
+      n_estimators: 400
+      learning_rate: 0.03
+      num_leaves: 31
+      min_child_samples: 40
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      objective: huber
+      huber_alpha: 1.0
+      early_stopping_rounds: 40
+      random_state: 42
+    xgboost:
+      enabled: true
+      n_estimators: 400
+      learning_rate: 0.03
+      max_depth: 6
+      min_child_weight: 5
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      objective: reg:squarederror
+      early_stopping_rounds: 40
+      random_state: 42
+    quantile:
+      enabled: true
+      quantiles: [0.1, 0.5, 0.9]
+      n_estimators: 300
+      learning_rate: 0.03
+      num_leaves: 31
+      min_child_samples: 40
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      early_stopping_rounds: 40
+      random_state: 42
+    catboost:
+      enabled: false
+      iterations: 400
+      depth: 6
+      learning_rate: 0.03
+      l2_leaf_reg: 3.0
+      random_seed: 42
+    ensemble:
+      enabled: true
+      mode: both                     # both | equal | weighted | off
+
+  api:
+    default_horizon: 6h
+    max_age_bars: 8
+
+  artifacts:
+    dir: outputs/expected_return
+    ledger_file: predictions.parquet
+    outcomes_file: outcomes.parquet
+    experiments_subdir: experiments
+    bundle_subdir: bundles
+
+  runtime:
+    max_seconds: 3600
+    on_model_failure: continue       # continue | fail
+
+# -----------------------------------------------------------------------------
+# 11b-2. Expected high-low price range (Price & regimes page)
+# -----------------------------------------------------------------------------
+# Estimates a calibrated interval for the ENTIRE future high-low trading range,
+# not just a future close.  Two causal candidates (horizon-scaled HAR/ATR ridge
+# and LightGBM Q10/Q50/Q90) are compared out-of-sample and calibrated with joint
+# split conformal scores.  The canonical 6h view is 24 x 15-minute bars.
+expected_range:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  horizons_bars:
+    1h: 4
+    6h: 24
+    12h: 48
+    24h: 96
+  primary_horizon: 6h
+
+  data:
+    require_regular_spacing: true
+    max_gap_bars: 4
+    min_history_bars: 1000
+
+  targets:
+    # Lower / median / upper conditional quantiles of the future extreme offsets.
+    quantiles: [0.1, 0.5, 0.9]
+
+  features:
+    ema_fast: 20
+    ema_slow: 50
+    atr_period: 14
+    adx_period: 14
+    vol_windows: [4, 12, 24, 48, 96]
+    range_windows: [20, 96]
+    volume_window: 24
+    regime_adx_threshold: 20.0
+    vol_percentile_window: 96
+
+  models:
+    volatility:
+      enabled: true
+      har_windows: [4, 24, 96]
+      har_weights: [0.20, 0.30, 0.50]
+      atr_weight: 0.5
+      ridge_alpha: 1.0
+    quantile:
+      enabled: true
+      n_estimators: 300
+      learning_rate: 0.03
+      num_leaves: 31
+      min_child_samples: 40
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      random_state: 42
+      verbosity: -1
+
+  calibration:
+    # Joint conformal score: max(actual_high - upper, lower - actual_low).
+    method: joint_conformal
+    coverage: 0.80
+    min_samples: 20
+    selection_window: 120
+    selection_metric: interval_score
+
+  walk_forward:
+    initial_train_bars: 5000
+    min_train_bars: 1500
+    forecast_every_bars: 24
+    refit_every_bars: 4000
+    train_window: expanding
+    max_train_bars: null
+    validation_fraction: 0.15
+    max_origins: 300
+
+  evaluation:
+    min_samples: 30
+    period_bins: 4
+
+  api:
+    default_horizon: 6h
+    max_age_bars: 96
+
+  artifacts:
+    dir: outputs/expected_range
+    ledger_file: predictions.parquet
+    outcomes_file: outcomes.parquet
+    experiments_subdir: experiments
+
+  runtime:
+    max_seconds: 3600
+    on_model_failure: continue
+
+# -----------------------------------------------------------------------------
+# 11c. Trend Reversal Intelligence (confirmation layer only)
+# -----------------------------------------------------------------------------
+# Estimates P(a confirmed structural reversal within h forward bars) from a
+# causal trend state.  A pullback is not a reversal: BOS/CHoCH must clear an ATR
+# noise band and show displacement, and nearby breaks are clustered.  Outcomes
+# are mutually exclusive WITHIN a trend; the four directional probabilities are
+# conditional reads and must never be summed together.  No signal, forecast or
+# risk setting is changed.
+trend_reversal:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  horizons_bars:
+    1h: 4
+    6h: 24
+    12h: 48
+    24h: 96
+  primary_horizon: 6h
+
+  data:
+    require_regular_spacing: true
+    max_gap_bars: 4
+    min_history_bars: 1000
+
+  labels:
+    swing_left: 3
+    swing_right: 3
+    min_swing_atr: 0.40
+    # Break must exceed the swing level by this many ATRs, and the confirming
+    # bar must move at least displacement_atr x ATR. Both exclude pullbacks.
+    noise_atr: 1.20
+    displacement_atr: 0.60
+    cluster_bars: 12
+    require_structure: true
+
+  features:
+    ema_fast: 20
+    ema_slow: 50
+    ema_long: 200
+    atr_period: 14
+    adx_period: 14
+    rsi_period: 14
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+    stoch_period: 14
+    stoch_smooth: 3
+    mfi_period: 14
+    bb_window: 20
+    bb_std: 2.0
+    volume_window: 24
+    divergence_lookback: 48
+    vol_windows: [4, 12, 24, 48, 96]
+
+  trend:
+    adx_threshold: 20.0
+    ema_separation_bps: 5.0
+    sideways_atr_band: 0.60
+
+  stages:
+    weakening_prob: 0.20
+    potential_prob: 0.40
+    confirmed_prob: 0.60
+
+  risk_bands:
+    - [20, Very Low]
+    - [40, Low]
+    - [60, Moderate]
+    - [80, High]
+    - [100, Very High]
+
+  models:
+    logistic_regression: {enabled: true, C: 1.0, max_iter: 2000}
+    lightgbm:
+      enabled: true
+      n_estimators: 250
+      learning_rate: 0.04
+      num_leaves: 15
+      min_child_samples: 40
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      early_stopping_rounds: 30
+      random_state: 42
+    xgboost:
+      enabled: true
+      n_estimators: 250
+      learning_rate: 0.04
+      max_depth: 4
+      min_child_weight: 5
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+      early_stopping_rounds: 30
+      random_state: 42
+    random_forest:
+      enabled: true
+      n_estimators: 250
+      min_samples_leaf: 20
+      max_features: sqrt
+      random_state: 42
+      n_jobs: 1
+
+  calibration: platt                   # platt | isotonic | none
+
+  walk_forward:
+    initial_train_bars: 8000
+    min_train_bars: 1500
+    train_window: expanding            # expanding | rolling
+    max_train_bars: null
+    refit_every_bars: 4032
+    forecast_every_bars: 48
+    validation_fraction: 0.15
+    warmup_bars: 250
+    # Training rows end before fit_origin - purge - embargo so every label used
+    # for a fit has matured. This is forward time, not lookback.
+    purge_bars: null                   # default: max horizon bars (96)
+    embargo_bars: 4
+    max_origins: 300
+    trends: [Bullish, Bearish, Sideways]
+
+  evaluation:
+    min_samples: 20
+    warning_probability: 0.40
+    bootstrap_reps: 200
+    bootstrap_block_bars: 24
+    seed: 42
+
+  api:
+    default_horizon: 6h
+    max_age_bars: 8
+
+  artifacts:
+    dir: outputs/trend_reversal
+    ledger_file: predictions.parquet
+    outcomes_file: outcomes.parquet
+    experiments_subdir: experiments
+
+  runtime:
+    max_seconds: 3600
+    on_model_failure: continue         # continue | fail
+
+# -----------------------------------------------------------------------------
+# 12. Regime colours (configurable)
+# -----------------------------------------------------------------------------
+colors:
+  BULL: "#00A65A"
+  BEAR: "#D7263D"
+  SIDEWAYS: "#8A8F98"
+  HIGH_VOL: "#F39C12"
+  LOW_VOL: "#2E86C1"
+  default: "#4B5563"

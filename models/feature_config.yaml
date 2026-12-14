@@ -1,0 +1,178 @@
+project:
+  name: btc_hmm_regime
+  seed: 42
+  timezone: UTC
+data:
+  path: data/btcusdt_15m.csv
+  timeframe: 15m
+  timestamp_col: timestamp
+  open_col: open
+  high_col: high
+  low_col: low
+  close_col: close
+  volume_col: volume
+  naive_tz: UTC
+  timezone: UTC
+  start: null
+  end: null
+  drop_invalid_ohlc: true
+timeframes:
+  base: 15m
+  windows:
+    1h: 4
+    3h: 12
+    6h: 24
+    24h: 96
+features:
+  returns: true
+  volatility: true
+  trend: true
+  momentum: true
+  range: true
+  volume: true
+  adx: true
+  detail:
+    log_return_15m: true
+    returns_1h: true
+    returns_3h: true
+    returns_6h: true
+    realized_vol_1h: true
+    realized_vol_3h: true
+    realized_vol_6h: true
+    atr: true
+    atr_percent: true
+    ema: true
+    ema_slope: true
+    price_vs_ema: true
+    rsi: true
+    roc: true
+    macd: true
+    high_low_range: true
+    close_position_in_range: true
+    volume_change: true
+    volume_zscore: true
+    adx: true
+  params:
+    ema_fast: 20
+    ema_mid: 50
+    ema_slow: 100
+    ema_slope_lookback: 8
+    rsi_period: 14
+    roc_period: 12
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+    atr_period: 14
+    adx_period: 14
+    volume_zscore_window: 96
+    range_zscore_window: 96
+  excluded_from_hmm:
+  - ema_20
+  - ema_50
+  - ema_100
+  - high_low_range
+  - atr_raw
+  - volume_sma
+  include: null
+  exclude: null
+  warmup_bars: 200
+scaling:
+  method: standard
+  winsorize_z: 8.0
+  strict: true
+hmm:
+  covariance_type: diag
+  n_components: 4
+  candidate_states:
+  - 2
+  - 3
+  - 4
+  n_iter: 100
+  tol: 0.0001
+  min_covar: 0.001
+  random_state: 42
+  n_init: 1
+  parallel_n_jobs: 1
+  min_rows_per_parameter: 20
+  strict_sample_guard: false
+  min_state_occupancy_pct: 0.02
+  min_avg_duration_bars: 4
+  selection_rule: balanced
+  refit_on_full_history: true
+interpretation:
+  trend_deadband: 0.00015
+  adx_trending: 25.0
+  adx_strong: 40.0
+  vol_high_ratio: 1.2
+  vol_low_ratio: 0.8
+  close_pos_bull: 0.6
+  close_pos_bear: 0.4
+  volume_z_significant: 0.5
+detection:
+  min_confidence: 0.0
+  ambiguity_gap: 0.15
+  history_bars: 2000
+walk_forward:
+  enabled: true
+  initial_train_fraction: 0.7
+  minimum_train_bars: 2000
+  initial_train_size: null
+  test_step: 12
+  step: null
+  retrain_every: 96
+  expanding: true
+  refit_scaler: true
+  align_states: true
+  n_init: 1
+  n_iter: 80
+  warm_start: false
+  max_folds: 3
+evaluation:
+  future_horizons:
+    1h: 4
+    3h: 12
+    6h: 24
+  state_source: filtered
+  holdout_bars: null
+validation:
+  horizons:
+    1bar: 1
+    4bars: 4
+    12bars: 12
+    24bars: 24
+    96bars: 96
+  canonical_horizon: 24bars
+  bootstrap_n_boot: 200
+  bootstrap_seed: 42
+  leakage_points: 2
+  run_baselines: true
+  run_leakage_test: true
+  baseline_vol_window: 4
+  baseline_trend_window: 24
+  baseline_trend_deadband: 0.0015
+outputs:
+  dir: outputs
+  figures_dir: outputs/figures
+  model_path: models/hmm_model.pkl
+  scaler_path: models/feature_scaler.pkl
+  feature_config_path: models/feature_config.yaml
+  regime_labelling_path: models/regime_labelling.json
+  metadata_path: outputs/experiment_metadata.json
+  predictions_csv: outputs/regime_predictions.csv
+  statistics_csv: outputs/regime_statistics.csv
+  transition_matrix_csv: outputs/transition_matrix.csv
+  model_comparison_csv: outputs/model_comparison.csv
+  walk_forward_csv: outputs/walk_forward_predictions.csv
+  regime_profiles_csv: outputs/regime_profiles.csv
+  future_outcomes_csv: outputs/future_outcomes.csv
+  data_quality_csv: outputs/data_quality_report.json
+  validation_dir: outputs/walk_forward
+  validation_figures_dir: outputs/walk_forward/figures
+  save_figures: true
+colors:
+  BULL: '#00A65A'
+  BEAR: '#D7263D'
+  SIDEWAYS: '#8A8F98'
+  HIGH_VOL: '#F39C12'
+  LOW_VOL: '#2E86C1'
+  default: '#4B5563'
