@@ -23,7 +23,7 @@ pyarrow>=12.0
 # =============================================================================
 matplotlib>=3.7
 plotly>=5.18
-streamlit>=1.30
+streamlit>=1.64
 # Imported directly by app/streamlit_app.py to pin chart date formats. Altair ships
 # with Streamlit, but relying on a transitive dependency is fragile.
 altair>=5.0

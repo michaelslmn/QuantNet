@@ -24,6 +24,7 @@ research-only column names. The test suite exists to keep that true.
 - [Volatility forecasting](#volatility-forecasting)
 - [Trend strength intelligence](#trend-strength-intelligence)
 - [Expected return forecasting](#expected-return-forecasting)
+- [Authentication and RBAC](#authentication-and-rbac)
 - [Expected high-low price range](#expected-high-low-price-range)
 - [Trend reversal intelligence](#trend-reversal-intelligence)
 - [Outputs](#outputs)
@@ -292,7 +293,7 @@ asserts `max|stream - batch| = 0.0`.
 streamlit run app/streamlit_app.py
 ```
 
-Fourteen pages:
+Sixteen pages:
 
 | Page | Shows |
 | --- | --- |
@@ -309,7 +310,9 @@ Fourteen pages:
 | Volatility Forecast | Volatility-model configuration, run, and out-of-sample evaluation; additive expected-return and trend-reversal ledger panels |
 | Trend Intelligence | Causal trend strength, multi-horizon forecasts, calibrated probabilities, HMM comparison; sections J–N add confirmation-only reversal probabilities |
 | Expected Return Forecast | Forward log-return forecasts at five horizons, model comparison, horizon-aligned uncertainty, immutable ledger history |
+| Market Structure & Price Action Intelligence | Causal structure/swing/range/breakout forecasts, immutable walk-forward ledger, matured-outcome metrics |
 | Download data | Fetch current candles from the Binance public API into a local file |
+| Access control | Admin-only view of demo users, roles and permissions |
 
 Read-only apart from the download page and the explicit **Run** actions on **Change
 detection**, **Volatility Forecast**, **Trend Intelligence**, **Expected Return
@@ -319,6 +322,21 @@ never refits the regime model. It reads the saved bundle and the exported CSVs.
 **Volatility Forecast**, **Trend Intelligence**, **Expected Return Forecast** and
 **Change detection** are ungated: they work without a trained HMM bundle, because their
 walk-forwards use their own causal models rather than the regime bundle.
+
+### Authentication and RBAC
+
+Sign-in is enabled by default (`auth.enabled: true` in `config/default.yaml`). It is a
+local demo identity store in `src/auth.py` (PBKDF2 password hashes, no external service):
+
+| Username | Password | Role | Access |
+| --- | --- | --- | --- |
+| `admin` | `admin123` | admin | Everything, including **Access control** |
+| `analyst` | `analyst123` | analyst | Read, run models, upload/download data; no user management |
+| `viewer` | `viewer123` | viewer | Read-only pages; no run, upload, download or user management |
+
+Viewers can still read the Market Structure ledger, but the **Run walk-forward** control
+is hidden. Replace the sample users with a real identity provider before deploying the
+app to an untrusted network.
 
 ### Downloading current data
 

@@ -9,6 +9,12 @@ project:
   seed: 42
   timezone: UTC
 
+# Demo authentication / role-based access control for the Streamlit app.
+# Set enabled: false only for trusted local use; all deployed instances should
+# keep it enabled and replace src/auth.py sample users with a real identity store.
+auth:
+  enabled: true
+
 # -----------------------------------------------------------------------------
 # 1. Data
 # -----------------------------------------------------------------------------
@@ -1299,3 +1305,60 @@ colors:
   HIGH_VOL: "#F39C12"
   LOW_VOL: "#2E86C1"
   default: "#4B5563"
+
+market_structure:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  bar_minutes: 15
+  primary_horizon: 15m
+  horizons:
+    15m: 1
+
+  structure:
+    swing_left_bars: 2
+    swing_right_bars: 2
+    min_swing_atr: 0.25
+    bos_atr_buffer: 0.10
+    atr_period: 14
+
+  targets:
+    target_atr_multiple: 1.0
+    reversal_min_move_atr: 1.0
+    neutral_band_bps: 5.0
+
+  features:
+    rsi_period: 14
+    atr_period: 14
+    adx_period: 14
+    ema_fast: 20
+    ema_slow: 50
+    vol_windows: [4, 12, 24, 48, 96]
+
+  models:
+    baseline: {enabled: true}
+    logistic: {enabled: true, C: 1.0, max_iter: 400}
+    ridge: {enabled: true, alpha: 1.0}
+    lightgbm: {enabled: false}
+    xgboost: {enabled: false}
+
+  walk_forward:
+    initial_train_bars: 4000
+    min_train_bars: 1500
+    train_window: expanding
+    max_train_bars: null
+    forecast_every_bars: 24
+    refit_every_bars: 96
+    max_origins: 120
+    embargo_bars: null
+
+  evaluation:
+    min_samples: 30
+
+  artifacts_dir: outputs/market_structure
+  ledger_file: ledger.parquet
+  outcomes_file: evaluations.parquet
+  experiments_subdir: experiments
+  runtime:
+    on_model_failure: continue
+    auto_refresh_window_bars: 15000

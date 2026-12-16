@@ -21,19 +21,20 @@ ENV/
 # ---- Data (keep the folder, ignore the payload) ----
 data/*
 !data/.gitkeep
-data/**/*.csv
-data/**/*.parquet
+!data/sincestart.parquet
+!data/sincestart.parquet.meta.json
 
 # ---- Model artifacts ----
 models/*.pkl
 models/*.joblib
 
-# ---- Outputs ----
-outputs/*.csv
-outputs/*.json
-outputs/figures/*.png
-outputs/figures/*.html
-outputs/logs/*.log
+# ---- Outputs (ignore payload; keep small hosted demo artifacts) ----
+outputs/*
+!outputs/.gitkeep
+!outputs/market_structure/
+outputs/market_structure/*
+!outputs/market_structure/ledger.parquet
+!outputs/market_structure/evaluations.parquet
 
 # ---- Secrets / local overrides ----
 .env
@@ -52,8 +53,6 @@ Thumbs.db
 
 # ---- Local/generated junk (project-specific) ----
 .pytest_cache/
-outputs/
-!outputs/.gitkeep
 outputs_smoke/
 *.log
 *.parquet
@@ -67,3 +66,5 @@ full.txt
 ~$*
 *.tmp
 nul
+.vercel
+.env*

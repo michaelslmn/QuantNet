@@ -14,6 +14,7 @@ training has been run once.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -27,6 +28,18 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.auth import (  # noqa: E402
+    ROLE_LABELS,
+    ROLE_PERMISSIONS,
+    authenticate,
+    clear_session_user,
+    has_permission,
+    sample_user_rows,
+    set_session_user,
+    user_from_session,
+    User,
+    ROLE_ADMIN,
+)
 from src.config import Config, load_config  # noqa: E402
 from src.data_loader import load_ohlcv, load_ohlcv_bytes  # noqa: E402
 from src.online_detector import RegimeDetector  # noqa: E402
@@ -271,9 +284,69 @@ def out_path(cfg: Config, key: str, default_name: str) -> str:
 # ======================================================================================
 # Chrome
 # ======================================================================================
-def sidebar() -> Dict[str, Any]:
+def _auth_enabled() -> bool:
+    """Global sign-in switch (default on; disable only for trusted local use)."""
+    return bool(get_config().get("auth.enabled", True))
+
+
+def _read_only_deployment() -> bool:
+    """Vercel serves a stateless dashboard: no uploads, downloads or ledger writes."""
+    return bool(os.environ.get("VERCEL") or os.environ.get("QUANTNET_READ_ONLY"))
+
+
+def render_login() -> bool:
+    """Render the sign-in screen; return True when the session is authenticated."""
+    if not _auth_enabled():
+        if user_from_session(st.session_state) is None:
+            set_session_user(
+                st.session_state,
+                User(username="local", role=ROLE_ADMIN, display_name="Local User"),
+            )
+        return True
+    if user_from_session(st.session_state) is not None:
+        return True
+
+    st.title("QuantNet sign in")
+    st.caption(
+        "Demo users: **admin / admin123** (administrator), "
+        "**analyst / analyst123** (analyst), **viewer / viewer123** (viewer)."
+    )
+    with st.form("quantnet_login", clear_on_submit=False):
+        username = st.text_input("Username", autocomplete="username")
+        password = st.text_input("Password", type="password", autocomplete="current-password")
+        submitted = st.form_submit_button("Sign in", type="primary")
+
+    if submitted:
+        user = authenticate(username, password)
+        if user is None:
+            st.error("Invalid username or password.")
+            return False
+        set_session_user(st.session_state, user)
+        st.rerun()
+    return False
+
+
+def _render_sidebar_auth(user: Optional[User]) -> None:
+    """Show the active identity and sign-out control in the sidebar."""
+    if user is None:
+        return
+    st.sidebar.markdown(
+        f"**Signed in as** {user.display_name}  \n"
+        f"Role: `{user.role}` ({ROLE_LABELS.get(user.role, user.role)})"
+    )
+    if st.sidebar.button("Sign out", key="quantnet_sign_out"):
+        clear_session_user(st.session_state)
+        st.rerun()
+
+
+def sidebar(user: Optional[User] = None) -> Dict[str, Any]:
     cfg = get_config()
     st.sidebar.title("Regime detector")
+    _render_sidebar_auth(user)
+
+    can_upload = has_permission(user, "upload_data") and not _read_only_deployment()
+    if not can_upload:
+        st.session_state.pop("active_data_override", None)
 
     model_path = st.sidebar.text_input(
         "Model bundle", value=str(cfg.get("outputs.model_path", "models/hmm_model.pkl"))
@@ -302,13 +375,17 @@ def sidebar() -> Dict[str, Any]:
     )
 
     # ---- data source: an uploaded file, else the configured path -------------
-    upload = st.sidebar.file_uploader(
-        "Upload OHLCV (CSV / Parquet)",
-        type=["csv", "parquet"],
-        help="Optional. A .csv or .parquet file with a timestamp column and "
-             "open/high/low/close/volume. Column names are case-insensitive and "
-             "millisecond or microsecond epochs are detected automatically. "
-             "Uploading overrides the path below until you remove the file.",
+    upload = (
+        st.sidebar.file_uploader(
+            "Upload OHLCV (CSV / Parquet)",
+            type=["csv", "parquet"],
+            help="Optional. A .csv or .parquet file with a timestamp column and "
+                 "open/high/low/close/volume. Column names are case-insensitive and "
+                 "millisecond or microsecond epochs are detected automatically. "
+                 "Uploading overrides the path below until you remove the file.",
+        )
+        if can_upload
+        else None
     )
 
     data: Optional[pd.DataFrame] = None
@@ -317,7 +394,7 @@ def sidebar() -> Dict[str, Any]:
 
     # An amended file supersedes both the upload and the configured path until the user
     # says otherwise: that is the point of amending, seeing the result immediately.
-    override = st.session_state.get("active_data_override")
+    override = st.session_state.get("active_data_override") if can_upload else None
     if override:
         data_path = str(override)
         st.sidebar.success(f"Amended data in use: `{Path(data_path).name}`")
@@ -363,6 +440,15 @@ def sidebar() -> Dict[str, Any]:
         "data": data,
         "data_label": data_label,
         "upload_error": upload_error,
+        "read_only_deployment": _read_only_deployment(),
+        "auth_user": user,
+        "auth_role": user.role if user else None,
+        "auth_permissions": user.permissions if user else frozenset(),
+        "can_view": has_permission(user, "view"),
+        "can_run_models": has_permission(user, "run_models"),
+        "can_upload_data": can_upload,
+        "can_download_data": has_permission(user, "download_data"),
+        "can_manage_users": has_permission(user, "manage_users"),
     }
 
 
@@ -5645,6 +5731,102 @@ def page_model(ctx: Dict[str, Any]) -> None:
     )
 
 
+
+def page_market_structure(ctx: Dict[str, Any]) -> None:
+    """Causal market structure & price action intelligence (ledger-backed)."""
+    from src.market_structure.api import latest_market_structure_snapshot
+    from src.market_structure.config import settings_from_config as market_structure_settings_from_config
+    from src.market_structure.ledger import load_table as load_ms_table, FORECAST_COLS as MS_FORECAST_COLS, OUTCOME_COLS as MS_OUTCOME_COLS, join_forecasts_outcomes as join_ms
+    from src.market_structure.walk_forward import run_walk_forward as run_ms_walk_forward
+    from src.market_structure.evaluation import score_frame as score_ms_frame
+
+    st.header("Market Structure & Price Action Intelligence")
+
+    settings = market_structure_settings_from_config()
+    snap = latest_market_structure_snapshot()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Ledger forecasts", f"{snap.n_forecasts}")
+    c2.metric("Matured outcomes", f"{snap.n_matured_outcomes}")
+    c3.metric("Latest origin", snap.origin_timestamp or "?")
+    c4.metric("Structure state", snap.structure_state or "?")
+
+    if ctx.get("can_run_models") and not ctx.get("read_only_deployment"):
+        with st.expander("Run walk-forward", expanded=False):
+            max_origins = st.number_input("Max origins (most recent)", min_value=10, max_value=2000, value=int(settings.walk_forward.get('max_origins', 120)), step=10)
+            if st.button("Run walk-forward", type="primary"):
+                df = ctx.get("data")
+                if df is None or df.empty:
+                    st.error("No OHLCV data loaded.")
+                else:
+                    prog = st.progress(0.0, text="Starting walk-forward...")
+                    status = st.empty()
+
+                    def _cb(done: int, total: int, origin_ts: str) -> None:
+                        msg = str(origin_ts)
+                        if total <= 0:
+                            prog.progress(0.0, text=msg)
+                            status.caption(msg)
+                            return
+                        pct = float(done) / float(total) if total else 1.0
+                        prog.progress(min(max(pct, 0.0), 1.0), text=f"Walk-forward {done}/{total} origins ({pct:.0%})")
+                        status.caption(f"Current origin: {msg}")
+
+                    with st.spinner("Running walk-forward..."):
+                        res = run_ms_walk_forward(df, settings=settings, max_origins=int(max_origins), progress_callback=_cb)
+                    prog.progress(1.0, text="Walk-forward complete.")
+                    st.success(f"Forecasts: {len(res.forecasts)} | Matured outcomes: {len(res.outcomes)} | Failures: {len(res.failures)}")
+                    if res.failures:
+                        st.dataframe(pd.DataFrame(res.failures).tail(50), use_container_width=True)
+
+    forecasts = load_ms_table(settings.ledger_path(), MS_FORECAST_COLS)
+    outcomes = load_ms_table(settings.outcomes_path(), MS_OUTCOME_COLS)
+    joined = join_ms(forecasts, outcomes)
+    if forecasts.empty:
+        st.info("No walk-forward results yet.")
+        return
+
+    forecasts = forecasts.copy()
+    forecasts['timestamp'] = pd.to_datetime(forecasts['timestamp'], utc=True, errors='coerce')
+    joined['timestamp'] = pd.to_datetime(joined.get('timestamp'), utc=True, errors='coerce')
+    joined['outcome_timestamp'] = pd.to_datetime(joined.get('outcome_timestamp'), utc=True, errors='coerce')
+
+    latest_ts = forecasts['timestamp'].max()
+    latest = forecasts[forecasts['timestamp'] == latest_ts].copy()
+
+    st.subheader("Latest walk-forward forecasts")
+    show_cols = [c for c in ['timestamp','horizon_label','task','model','pred_proba','pred_value','confidence','structure_state','regime_state','btc_price'] if c in latest.columns]
+    st.dataframe(latest[show_cols].sort_values(['horizon_label','task','model']), use_container_width=True)
+
+    st.subheader("Forecast probability history")
+    chart_df = forecasts.copy()
+    chart_df["pred_proba"] = pd.to_numeric(chart_df.get("pred_proba"), errors="coerce")
+    chart_df = chart_df.dropna(subset=["timestamp", "pred_proba"])
+    if chart_df.empty:
+        st.info("No forecast probabilities yet.")
+    else:
+        agg = (
+            chart_df.groupby(["timestamp", "task"], as_index=False)["pred_proba"]
+            .mean()
+            .sort_values("timestamp")
+            .tail(1000)
+        )
+        st.line_chart(agg, x="timestamp", y="pred_proba", color="task")
+
+    st.subheader("Model performance (matured outcomes)")
+    metrics = score_ms_frame(joined)
+    if metrics.empty:
+        st.info("No matured outcomes yet.")
+    else:
+        st.dataframe(metrics.sort_values(['task','horizon_label','model']), use_container_width=True)
+
+    st.subheader("Recent matured outcomes")
+    matured = joined[pd.to_numeric(joined.get('actual_value'), errors='coerce').notna()].copy()
+    if matured.empty:
+        st.info("No matured outcomes yet.")
+    else:
+        cols = [c for c in ['timestamp','outcome_timestamp','task','horizon_label','model','pred_proba','pred_value','actual_value','hit','abs_error','structure_state'] if c in matured.columns]
+        st.dataframe(matured.sort_values('outcome_timestamp').tail(200)[cols], use_container_width=True)
+
 def page_download(ctx: Dict[str, Any]) -> None:
     """Fetch current USD-M futures candles from the Binance public API into a local file.
 
@@ -5656,6 +5838,9 @@ def page_download(ctx: Dict[str, Any]) -> None:
     their candles cannot be merged into one file, so giving a market choice here only
     invites a file that the provenance checks will later refuse to amend.
     """
+    if ctx.get("read_only_deployment"):
+        st.info("Download is disabled in the hosted read-only deployment.")
+        return
     st.header("Download data")
     st.caption(
         "Fetches USD-M futures OHLCV candles from the Binance public REST API "
@@ -6084,6 +6269,7 @@ def _data_candidates(ctx: Dict[str, Any]) -> List[tuple]:
         out.append((str(active), f"{Path(active).name} (active)"))
         seen.add(str(Path(active).resolve()))
     for folder, name in (
+        ("data", "sincestart.parquet"),
         ("data", "BTCUSDT_binance-futures_15m.parquet"),
         ("data", "btcusdt_15m.csv"),
     ):
@@ -8455,6 +8641,7 @@ def page_trend_intelligence(ctx: Dict[str, Any]) -> None:
         staleness,
     )
     from src.trend_intelligence.targets import STRENGTH_CLASSES
+
 
     st.header("Trend Intelligence")
     st.caption(
@@ -11561,6 +11748,29 @@ def page_expected_return(ctx: Dict[str, Any]) -> None:
             _er_run_panel(ctx, key_prefix="er_again")
 
 
+def page_access_control(ctx: Dict[str, Any]) -> None:
+    """Admin-only view of demo users, roles, permissions and active session."""
+    st.header("Access control")
+    user = ctx.get("auth_user")
+    st.metric("Signed in as", user.display_name if user else "?")
+    st.metric("Role", user.role if user else "?")
+    st.dataframe(pd.DataFrame(sample_user_rows()), use_container_width=True)
+    st.markdown("**Role permissions**")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "role": role,
+                    "label": ROLE_LABELS.get(role, role),
+                    "permissions": ", ".join(sorted(perms)),
+                }
+                for role, perms in sorted(ROLE_PERMISSIONS.items())
+            ]
+        ),
+        use_container_width=True,
+    )
+
+
 PAGES = {
     "Current regime": page_current,
     "Timeline (at a time)": page_timeline,
@@ -11575,13 +11785,36 @@ PAGES = {
     "Volatility Forecast": page_volatility_forecast,
     "Trend Intelligence": page_trend_intelligence,
     "Expected Return Forecast": page_expected_return,
+    "Market Structure & Price Action Intelligence": page_market_structure,
     "Download data": page_download,
+    "Access control": page_access_control,
+}
+
+#: Pages that perform work or write local state require the corresponding permission.
+#: Everything else is readable by any authenticated role.
+PAGE_PERMISSIONS: Dict[str, str] = {
+    "Regime persistence": "run_models",
+    "Walk-forward": "run_models",
+    "Change detection": "run_models",
+    "Volatility Forecast": "run_models",
+    "Trend Intelligence": "run_models",
+    "Expected Return Forecast": "run_models",
+    "Download data": "download_data",
+    "Access control": "manage_users",
 }
 
 
 def main() -> None:
-    ctx = sidebar()
-    st.title("QuantNet BTC/USDT Regime Detector")
+    if not render_login():
+        return
+    user = user_from_session(st.session_state)
+    if user is None:
+        return
+    if not has_permission(user, "view"):
+        st.error("Your account does not have view access.")
+        return
+
+    ctx = sidebar(user)
     st.title("QuantNet BTC/USDT Regime Detector")
     # Global hover affordance: any text that Streamlit truncates with an ellipsis
     # gets a native tooltip carrying its full value, so hovering reveals the
@@ -11644,7 +11877,22 @@ def main() -> None:
         height=0,
     )
 
-    choice = st.sidebar.radio("Page", list(PAGES))
+    hidden_when_read_only = {
+        name for name, perm in PAGE_PERMISSIONS.items() if perm == "run_models"
+    } | {"Download data"}
+    allowed_pages = [
+        name
+        for name in PAGES
+        if has_permission(user, PAGE_PERMISSIONS.get(name, "view"))
+        and not (_read_only_deployment() and name in hidden_when_read_only)
+    ]
+    default_page = "Market Structure & Price Action Intelligence"
+    default_index = (
+        allowed_pages.index(default_page)
+        if default_page in allowed_pages
+        else 0
+    )
+    choice = st.sidebar.radio("Page", allowed_pages, index=default_index)
     # Fetching data is the one thing you can usefully do before a model exists, so it
     # must not be gated behind the artefacts the other pages need.
     #
@@ -11665,6 +11913,8 @@ def main() -> None:
         "Volatility Forecast",
         "Trend Intelligence",
         "Expected Return Forecast",
+        "Market Structure & Price Action Intelligence",
+        "Access control",
     )
     if choice not in ungated and not require_artifacts(ctx):
         return
