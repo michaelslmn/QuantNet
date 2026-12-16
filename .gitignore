@@ -23,6 +23,7 @@ data/*
 !data/.gitkeep
 !data/sincestart.parquet
 !data/sincestart.parquet.meta.json
+!data/dataset_manifest.json
 
 # ---- Model artifacts ----
 # (Hosted demo bundles are committed so Streamlit Cloud can load the app.)

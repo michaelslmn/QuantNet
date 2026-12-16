@@ -8,24 +8,59 @@ by default. Optional proxy secrets are still honoured if a runner is ever reloca
 Only the tail is re-fetched: ``QUANTNET_LOOKBACK_DAYS`` (default 2) controls the
 overlap. Any bar that was saved while still forming is therefore corrected on the
 next run, and the still-forming bar itself is never written.
+
+The downloader writes to a temporary copy. The candidate is validated *before* it is
+allowed to replace the committed Parquet file, so a failed download or a corrupt file
+can never destroy the last known good dataset. Once validated, the file is promoted
+atomically and a dataset manifest describing the exact final bytes is generated.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
+from typing import Optional
+
+import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from scripts.dataset_manifest import (  # noqa: E402
+    DEFAULT_DATA_FILE,
+    MANIFEST_PATH,
+    PENDING_VERSION,
+    DatasetValidationError,
+    build_manifest,
+    manifest_is_current,
+    read_manifest,
+    sha256_file,
+    validate_dataset,
+    write_manifest,
+)
 from src.market_data import BinanceKlinesClient, update_local_file  # noqa: E402
+
+
+def _row_count(path: Path) -> int:
+    """Read only Parquet metadata, so a corrupt data page cannot break the count."""
+    if not path.exists():
+        return 0
+    try:
+        return int(pq.read_metadata(path).num_rows)
+    except Exception:  # pragma: no cover - defensive against a damaged prior file
+        return 0
+
+
+def _provenance_sidebar(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".meta.json")
 
 
 def main() -> None:
     symbol = os.getenv("BINANCE_SYMBOL", "BTCUSDT").strip().upper()
     interval = os.getenv("BINANCE_INTERVAL", "15m").strip()
-    target = ROOT / os.getenv("QUANTNET_DATA_FILE", "data/sincestart.parquet")
+    target = ROOT / os.getenv("QUANTNET_DATA_FILE", DEFAULT_DATA_FILE)
     lookback_days = int(os.getenv("QUANTNET_LOOKBACK_DAYS", "2"))
 
     base_url = os.getenv("BINANCE_FUTURES_BASE_URL", "").strip() or None
@@ -43,18 +78,103 @@ def main() -> None:
         url_template=url_template,
         min_interval_s=0.25,
     )
-    result = update_local_file(
-        client,
-        target,
-        lookback_days=lookback_days,
-        limit=1000,
-        drop_incomplete=True,
-    )
-    print(result.summary())
-    if result.last is not None:
-        print(f"Last stored complete bar: {result.last:%Y-%m-%d %H:%M:%S} UTC")
-    if not result.rows_written:
-        print("No new complete candles; nothing to commit.")
+
+    manifest_path = ROOT / MANIFEST_PATH
+    target_meta = _provenance_sidebar(target)
+    candidate = target.with_name(f".{target.stem}.update.tmp{target.suffix}")
+    candidate_meta = _provenance_sidebar(candidate)
+    backup = target.with_name(f".{target.stem}.update.backup{target.suffix}")
+    backup_meta = _provenance_sidebar(backup)
+
+    for temporary in (candidate, candidate_meta, backup, backup_meta):
+        temporary.unlink(missing_ok=True)
+
+    previous_rows = _row_count(target)
+    if target.exists():
+        shutil.copy2(target, candidate)
+        if target_meta.exists():
+            shutil.copy2(target_meta, candidate_meta)
+
+    promoted = False
+    try:
+        result = update_local_file(
+            client,
+            candidate,
+            lookback_days=lookback_days,
+            limit=1000,
+            drop_incomplete=True,
+        )
+        print(result.summary())
+        downloaded = int(result.rows_written) + int(getattr(result, "duplicates_removed", 0))
+        print(f"Downloaded candle count: {downloaded:,}")
+        print(f"Duplicate count removed: {int(getattr(result, 'duplicates_removed', 0)):,}")
+        if result.last is not None:
+            print(f"Latest complete candle: {result.last:%Y-%m-%d %H:%M:%S} UTC")
+
+        # Validate the candidate *before* the committed file is touched.
+        candidate_stats = validate_dataset(candidate, interval)
+        print(
+            f"Parquet validation result: passed "
+            f"({candidate_stats['rows']:,} rows, {len(candidate_stats['columns'])} columns, "
+            f"magic bytes PAR1/PAR1, PyArrow readable)"
+        )
+
+        if result.rows_written > 0:
+            if target.exists():
+                shutil.copy2(target, backup)
+                if target_meta.exists():
+                    shutil.copy2(target_meta, backup_meta)
+            os.replace(candidate, target)
+            if candidate_meta.exists():
+                os.replace(candidate_meta, target_meta)
+            promoted = True
+            print("Validated candidate promoted to data/sincestart.parquet atomically.")
+        else:
+            print("No new complete candles; previous dataset preserved.")
+
+        # Describe the final on-disk bytes, not the in-memory frame.
+        final_stats = validate_dataset(target, interval)
+        checksum = sha256_file(target)
+        gaps = final_stats["gap_count"]
+        gap_note = (
+            f"largest {final_stats['largest_gap']}, first at {final_stats['first_gap_at']}"
+            if gaps
+            else "none"
+        )
+        print(f"Previous dataset row count: {previous_rows:,}")
+        print(f"Updated dataset row count: {final_stats['rows']:,}")
+        print(f"Latest complete candle timestamp: {final_stats['last']}")
+        print(f"Missing candle/gap count: {gaps:,} ({gap_note})")
+        print(f"SHA256 checksum: {checksum}")
+
+        expected = build_manifest(target, final_stats, symbol=symbol, timeframe=interval)
+        current = manifest_is_current(read_manifest(manifest_path), expected)
+        if promoted or not current:
+            write_manifest({**expected, "version": PENDING_VERSION}, manifest_path)
+            print(
+                f"Dataset manifest written to {MANIFEST_PATH} "
+                "(version to be filled from the resulting Git commit)."
+            )
+        else:
+            print("Dataset manifest already current; nothing to write.")
+        if not result.rows_written:
+            print("No new complete candles; nothing to commit.")
+    except Exception as exc:
+        if promoted:
+            # The final read-back failed: restore the exact previous bytes.
+            if backup.exists():
+                os.replace(backup, target)
+            if backup_meta.exists():
+                os.replace(backup_meta, target_meta)
+        print(f"Update failed: {exc}", file=sys.stderr)
+        print(
+            "Last known good dataset preserved; no manifest generated or changed.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+    finally:
+        for temporary in (candidate, candidate_meta, backup, backup_meta):
+            temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

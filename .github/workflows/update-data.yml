@@ -29,20 +29,37 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pandas pyarrow requests pyyaml
 
-      - name: Fetch latest Binance futures candles
+      - name: Fetch, validate and stage latest Binance futures candles
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_PROXY_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
-        run: python scripts/update_data_from_binance.py | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          python scripts/update_data_from_binance.py | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Commit updated data
+      - name: Commit validated dataset and manifest together
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/sincestart.parquet data/sincestart.parquet.meta.json
+          git add data/sincestart.parquet data/sincestart.parquet.meta.json data/dataset_manifest.json
           if git diff --cached --quiet; then
-            echo "No data change; nothing to commit."
-          else
-            git commit -m "chore: update BTCUSDT 15m futures data"
-            git push
+            echo "No data or manifest change; nothing to commit."
+            echo "Final workflow status: SUCCESS (no changes, last known good dataset preserved)"
+            exit 0
           fi
+
+          # First commit creates the dataset commit whose SHA the manifest will name.
+          git commit -m "chore: update BTCUSDT 15m futures data and dataset manifest"
+          DATA_COMMIT="$(git rev-parse HEAD)"
+          echo "Dataset commit SHA: $DATA_COMMIT"
+
+          # Fill the manifest version, then amend the SAME commit so both files stay
+          # together in one commit and the manifest names a real dataset commit.
+          python scripts/finalize_dataset_manifest.py --version "$DATA_COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
+          git add data/dataset_manifest.json
+          git commit --amend --no-edit
+          FINAL_COMMIT="$(git rev-parse HEAD)"
+          echo "Final commit SHA: $FINAL_COMMIT"
+
+          git push
+          echo "Final workflow status: SUCCESS (pushed $FINAL_COMMIT; Streamlit Cloud will sync)"
