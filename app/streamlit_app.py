@@ -6022,7 +6022,15 @@ def page_download(ctx: Dict[str, Any]) -> None:
             list(INTERVALS),
             index=list(INTERVALS).index(detected or "15m"),
         )
-        fmt = c3.selectbox("Format", ["parquet", "csv"])
+        fmt_options = ["parquet", "csv"]
+        active_path_text = str(ctx.get("data_path") or "")
+        active_suffix = Path(active_path_text).suffix.lower().lstrip(".")
+        fmt_default = active_suffix if active_suffix in fmt_options else "parquet"
+        fmt = c3.selectbox(
+            "Format",
+            fmt_options,
+            index=fmt_options.index(fmt_default),
+        )
 
         c5, c6 = st.columns(2)
         window = c5.selectbox(
@@ -6094,12 +6102,24 @@ def page_download(ctx: Dict[str, Any]) -> None:
                 "place under the same name."
             )
         else:
-            default_name = (
-                f"amended_{interval}.{'parquet' if fmt == 'parquet' else 'csv'}"
-                if amending
-                else f"live_{interval}.{'parquet' if fmt == 'parquet' else 'csv'}"
-            )
-            destination = st.text_input("Save to", value=str(ROOT / "data" / default_name))
+            default_destination = None
+            if amending and active_path_text:
+                candidate = Path(active_path_text)
+                try:
+                    if candidate.exists() and candidate.resolve().parent == data_dir.resolve():
+                        # Amend the file the dashboard is actually using, so the
+                        # default data path stays the same after a refresh.
+                        default_destination = str(candidate)
+                except OSError:
+                    pass
+            if default_destination is None:
+                default_name = (
+                    f"amended_{interval}.{'parquet' if fmt == 'parquet' else 'csv'}"
+                    if amending
+                    else f"live_{interval}.{'parquet' if fmt == 'parquet' else 'csv'}"
+                )
+                default_destination = str(ROOT / "data" / default_name)
+            destination = st.text_input("Save to", value=default_destination)
         submitted = st.form_submit_button("Download", type="primary")
 
     if not submitted:
