@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import sys
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -31,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.market_data import (
     ALL_HISTORY_START,
     BinanceKlinesClient,
+    BinanceVisionClient,
     DownloadError,
     DownloadResult,
     GeoBlockedError,
@@ -67,12 +70,18 @@ def make_kline(open_ms: int, *, close: float = 100.0) -> list:
 
 
 class FakeResponse:
-    def __init__(self, payload, status_code=200, headers=None, text=None):
+    def __init__(self, payload, status_code=200, headers=None, text=None, content=None):
         self._payload = payload
         self.status_code = status_code
         self.headers = headers or {}
+        self.content = (
+            content if content is not None
+            else (payload if isinstance(payload, bytes) else b"")
+        )
         if text is not None:
             self.text = text
+        elif isinstance(payload, bytes):
+            self.text = ""
         elif isinstance(payload, str):
             self.text = payload
         elif isinstance(payload, Exception):
@@ -659,6 +668,99 @@ def test_summary_names_the_market():
                             first=pd.Timestamp("2026-01-01", tz="UTC"),
                             last=pd.Timestamp("2026-01-02", tz="UTC"))
     assert "futures" in result.summary()
+
+
+# ======================================================================================
+# Binance Vision archive fallback (no REST API, no proxy)
+# ======================================================================================
+def _vision_archive(rows) -> bytes:
+    """Build the zipped CSV shape published by data.binance.vision."""
+    frame = pd.DataFrame(rows, columns=[
+        "open_time", "open", "high", "low", "close", "volume", "close_time",
+        "quote_volume", "n_trades", "taker_buy_base", "taker_buy_quote", "ignore",
+    ])
+    frame = frame.rename(columns={
+        "n_trades": "count",
+        "taker_buy_base": "taker_buy_volume",
+        "taker_buy_quote": "taker_buy_quote_volume",
+    })
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("klines.csv", frame.to_csv(index=False).encode("utf-8"))
+    return buffer.getvalue()
+
+
+class VisionSession:
+    """Serves zipped archives keyed by URL fragment."""
+
+    def __init__(self, archives):
+        self.archives = archives
+        self.urls = []
+
+    def get(self, url, timeout=None, **kwargs):
+        self.urls.append(url)
+        content = next(
+            (payload for fragment, payload in self.archives.items() if fragment in url),
+            None,
+        )
+        if content is None:
+            return FakeResponse(b"", status_code=404, content=b"")
+        return FakeResponse(content, content=content)
+
+
+def make_vision_client(session, **kwargs):
+    kwargs.setdefault("sleep", lambda _s: None)
+    kwargs.setdefault("min_interval_s", 0.0)
+    kwargs.setdefault("now", lambda: NOW)
+    return BinanceVisionClient(session=session, **kwargs)
+
+
+def test_vision_uses_monthly_archive_for_completed_months():
+    rows = [make_kline(pd.Timestamp("2026-01-01", tz="UTC").value // 1_000_000)]
+    session = VisionSession({"2026-01.zip": _vision_archive(rows)})
+    client = make_vision_client(
+        session, now=lambda: pd.Timestamp("2026-02-01", tz="UTC")
+    )
+
+    result, frame = client.fetch("2026-01-01", "2026-01-02", drop_incomplete=False)
+
+    assert len(frame) == 1
+    assert "/monthly/klines/BTCUSDT/15m/" in session.urls[0]
+    assert result.requests_made == 1
+
+
+def test_vision_uses_daily_archives_for_the_current_month():
+    rows = [make_kline(pd.Timestamp("2026-01-01", tz="UTC").value // 1_000_000)]
+    session = VisionSession({"2026-01-01.zip": _vision_archive(rows)})
+    client = make_vision_client(session)
+
+    result, frame = client.fetch("2026-01-01", "2026-01-02", drop_incomplete=False)
+
+    assert len(frame) == 1
+    assert "/daily/klines/BTCUSDT/15m/" in session.urls[0]
+    assert result.requests_made >= 1
+
+
+def test_vision_skips_unpublished_archives_with_a_warning():
+    client = make_vision_client(VisionSession({}))
+
+    result, frame = client.fetch("2026-01-01", "2026-01-02", drop_incomplete=False)
+
+    assert frame.empty
+    assert any("not published" in warning for warning in result.warnings)
+
+
+def test_vision_client_can_update_a_file_without_any_proxy(tmp_path):
+    dest = tmp_path / "vision.parquet"
+    rows = [make_kline(pd.Timestamp("2026-01-01", tz="UTC").value // 1_000_000)]
+    session = VisionSession({"2026-01-01.zip": _vision_archive(rows)})
+    client = make_vision_client(session)
+
+    result = update_local_file(client, dest, initial_days=1)
+
+    assert result.rows_written == 1
+    meta = json.loads(dest.with_suffix(dest.suffix + ".meta.json").read_text(encoding="utf-8"))
+    assert "data.binance.vision" in meta["source"]
 
 
 # ======================================================================================

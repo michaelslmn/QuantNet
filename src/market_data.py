@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import json
 import time
+import zipfile
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
@@ -44,6 +46,12 @@ MARKETS: Dict[str, Tuple[str, str]] = {
     "spot": ("https://api.binance.com", "/api/v3/klines"),
     "futures": ("https://fapi.binance.com", "/fapi/v1/klines"),
 }
+
+#: Public archive of daily and monthly kline CSVs. It serves static files through
+#: CloudFront rather than the REST API, so it remains reachable when ``fapi`` returns
+#: HTTP 451 for the host's region. Data is published once a day, which makes this a
+#: catch-up source rather than a live-tail source.
+BINANCE_VISION_BASE_URL = "https://data.binance.vision"
 
 #: Backwards-compatible alias.
 SPOT_BASE_URL = MARKETS["spot"][0]
@@ -441,6 +449,235 @@ class BinanceKlinesClient:
                 )
         else:
             result.warnings.append("Exchange returned no bars for that range")
+        return result, frame
+
+
+class BinanceVisionClient:
+    """Offline-style fallback for when the REST API is geo-blocked.
+
+    Binance publishes every kline as a zipped CSV on ``data.binance.vision``. Those
+    files are static CloudFront objects, so they do not trigger the REST API's HTTP
+    451. Monthly files cover complete months; daily files cover the current month.
+    A daily backfill is therefore a few dozen requests rather than hundreds.
+
+    The archive is published after each UTC day closes, so it cannot supply the bar
+    that is currently forming. That is acceptable: this project never writes forming
+    bars anyway.
+    """
+
+    def __init__(
+        self,
+        symbol: str = "BTCUSDT",
+        interval: str = "15m",
+        *,
+        market: str = "futures",
+        base_url: str = BINANCE_VISION_BASE_URL,
+        session: Optional[requests.Session] = None,
+        timeout: float = 30.0,
+        max_retries: int = 2,
+        min_interval_s: float = 0.0,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Optional[Callable[[], pd.Timestamp]] = None,
+    ) -> None:
+        self.symbol = str(symbol).strip().upper()
+        self.interval = str(interval).strip()
+        interval_to_millis(self.interval)  # fail fast on a typo
+        self.market = str(market).strip().lower()
+        if self.market != "futures":
+            raise ValueError(
+                "Binance Vision fallback supports USD-M futures only; the app's "
+                "download page is futures-only as well."
+            )
+        self.base_url = str(base_url).rstrip("/")
+        self.session = session or requests.Session()
+        self.timeout = timeout
+        self.max_retries = max(1, int(max_retries))
+        self.min_interval_s = max(0.0, float(min_interval_s))
+        self.sleep = sleep
+        self._now = now or (lambda: pd.Timestamp.now(tz="UTC"))
+        self.requests_made = 0
+        self._last_request_at: Optional[float] = None
+
+    def _pace(self) -> None:
+        if self.min_interval_s <= 0 or self._last_request_at is None:
+            return
+        remaining = self.min_interval_s - (time.monotonic() - self._last_request_at)
+        if remaining > 0:
+            self.sleep(remaining)
+
+    def source_label(self) -> str:
+        return f"{self.base_url}/data/futures/um/{{monthly,daily}}/klines/{self.symbol}/{self.interval}/"
+
+    def _get_bytes(self, url: str) -> Optional[bytes]:
+        last_error: Optional[Exception] = None
+        for attempt in range(self.max_retries):
+            self._pace()
+            self._last_request_at = time.monotonic()
+            try:
+                response = self.session.get(url, timeout=self.timeout)
+                self.requests_made += 1
+            except requests.RequestException as exc:
+                last_error = exc
+                self.sleep(min(2 ** attempt, 8))
+                continue
+
+            if response.status_code == 404:
+                # No archive yet for that day/month: normal at the edges of history.
+                return None
+            if response.status_code == 451:
+                raise GeoBlockedError(
+                    "The Binance Vision archive is also geo-blocked from this host. "
+                    "A proxy in an allowed region is needed for either source."
+                )
+            if response.status_code >= 400:
+                last_error = DownloadError(f"HTTP {response.status_code} from {url}")
+                self.sleep(min(2 ** attempt, 8))
+                continue
+            content = getattr(response, "content", None)
+            if content is None:
+                last_error = DownloadError(f"Empty archive response from {url}")
+                self.sleep(min(2 ** attempt, 8))
+                continue
+            return content if isinstance(content, bytes) else bytes(content)
+
+        raise DownloadError(str(last_error) or f"Could not download {url}")
+
+    def _archive_frame(self, content: bytes, url: str) -> pd.DataFrame:
+        try:
+            with zipfile.ZipFile(BytesIO(content)) as archive:
+                names = [n for n in archive.namelist() if n.lower().endswith(".csv")]
+                if not names:
+                    raise DownloadError(f"No CSV inside archive {url}")
+                raw = pd.read_csv(BytesIO(archive.read(names[0])))
+        except DownloadError:
+            raise
+        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+            raise DownloadError(f"Malformed Binance Vision archive {url}: {exc}") from exc
+
+        # Vision uses the kline schema verbatim, with slightly different names for
+        # three columns. Map those onto the tuple used by klines_to_frame.
+        raw = raw.rename(columns={
+            "count": "n_trades",
+            "taker_buy_volume": "taker_buy_base",
+            "taker_buy_quote_volume": "taker_buy_quote",
+        })
+        missing = [c for c in _KLINE_COLUMNS if c not in raw.columns]
+        if missing:
+            raise DownloadError(f"Archive {url} is missing columns: {', '.join(missing)}")
+        rows = raw[list(_KLINE_COLUMNS)].values.tolist()
+        frame, _ = klines_to_frame(rows, interval=self.interval, drop_incomplete=False)
+        return frame
+
+    def _targets(self, start: pd.Timestamp, end: pd.Timestamp) -> List[Tuple[str, pd.Timestamp, pd.Timestamp]]:
+        """Return ``(url, period_start, period_end)`` in chronological order.
+
+        Completed months come from monthly zips; the current month comes from daily
+        zips so a partial archive is never treated as a complete month.
+        """
+        # Period has no timezone; convert explicitly so pandas does not warn.
+        def as_month(ts: pd.Timestamp):
+            return ts.tz_convert("UTC").tz_localize(None).to_period("M")
+
+        now_month = as_month(self._now())
+        month = as_month(start)
+        last_month = as_month(end)
+        targets: List[Tuple[str, pd.Timestamp, pd.Timestamp]] = []
+        while month <= last_month:
+            month_start = month.to_timestamp().tz_localize("UTC")
+            month_end = (month + 1).to_timestamp().tz_localize("UTC") - pd.Timedelta(nanoseconds=1)
+            if month < now_month:
+                url = (
+                    f"{self.base_url}/data/futures/um/monthly/klines/"
+                    f"{self.symbol}/{self.interval}/{self.symbol}-{self.interval}-{month}.zip"
+                )
+                targets.append((url, month_start, month_end))
+            else:
+                day = max(start, month_start).normalize()
+                final_day = min(end, month_end).normalize()
+                while day <= final_day:
+                    next_day = day + pd.Timedelta(days=1) - pd.Timedelta(nanoseconds=1)
+                    url = (
+                        f"{self.base_url}/data/futures/um/daily/klines/"
+                        f"{self.symbol}/{self.interval}/"
+                        f"{self.symbol}-{self.interval}-{day:%Y-%m-%d}.zip"
+                    )
+                    targets.append((url, day, next_day))
+                    day += pd.Timedelta(days=1)
+            month += 1
+        return targets
+
+    def fetch(
+        self,
+        start: Any,
+        end: Any = None,
+        *,
+        limit: int = 1000,
+        drop_incomplete: bool = True,
+        progress: Optional[Callable[[int, pd.Timestamp, int], None]] = None,
+    ) -> Tuple[DownloadResult, pd.DataFrame]:
+        """Fetch every archived bar in ``[start, end]``.
+
+        ``limit`` is accepted for interface compatibility; the archive is already
+        grouped into files, so it has no meaning here.
+        """
+        start_ts = _to_utc_timestamp(start)
+        end_ts = _to_utc_timestamp(end) if end is not None else self._now()
+        step_ms = interval_to_millis(self.interval)
+        step = pd.Timedelta(milliseconds=step_ms)
+        result = DownloadResult(symbol=self.symbol, interval=self.interval, market=self.market)
+        if end_ts <= start_ts:
+            raise ValueError(f"end ({end_ts}) must be after start ({start_ts})")
+        if drop_incomplete:
+            end_ts = min(end_ts, self._now() - step)
+        if start_ts > end_ts:
+            return result, pd.DataFrame(columns=_OHLCV)
+
+        targets = self._targets(start_ts, end_ts)
+        total = int((end_ts - start_ts) / step) + 1
+        frames: List[pd.DataFrame] = []
+        cursor = start_ts
+        for url, period_start, period_end in targets:
+            content = self._get_bytes(url)
+            if content is not None:
+                frame = self._archive_frame(content, url)
+                frame = frame[(frame.index >= start_ts) & (frame.index <= end_ts)]
+                if len(frame):
+                    frames.append(frame)
+            cursor = period_end
+            if progress:
+                progress(sum(len(f) for f in frames), cursor, total)
+
+        if frames:
+            frame = pd.concat(frames).sort_index()
+            frame = frame[~frame.index.duplicated(keep="last")]
+        else:
+            frame = pd.DataFrame(columns=_OHLCV)
+
+        dropped = 0
+        if drop_incomplete and len(frame):
+            cutoff = self._now() - step
+            incomplete = frame.index > cutoff
+            dropped = int(incomplete.sum())
+            frame = frame[~incomplete]
+
+        result.rows_fetched = len(frame)
+        result.dropped_incomplete = dropped
+        result.requests_made = self.requests_made
+        if len(frame):
+            result.first, result.last = frame.index[0], frame.index[-1]
+            gaps = find_gaps(frame.index, self.interval)
+            if len(gaps):
+                result.warnings.append(
+                    f"{len(gaps):,} period(s) missing inside the archived range "
+                    f"(first: {gaps[0]:%Y-%m-%d %H:%M} UTC)"
+                )
+        else:
+            result.warnings.append("Binance Vision archive returned no bars for that range")
+        if len(targets) > len(frames):
+            result.warnings.append(
+                f"{len(targets) - len(frames)} archive file(s) were not published or empty; "
+                "recent days appear only after the UTC day closes."
+            )
         return result, frame
 
 

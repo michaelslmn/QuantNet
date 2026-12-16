@@ -17,7 +17,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -5922,6 +5922,7 @@ def page_download(ctx: Dict[str, Any]) -> None:
         from src.market_data import (
             INTERVALS,
             BinanceKlinesClient,
+            BinanceVisionClient,
             DownloadError,
             GeoBlockedError,
             amend_frame,
@@ -5940,10 +5941,11 @@ def page_download(ctx: Dict[str, Any]) -> None:
             save_frame,
             update_local_file,
         )
+        BinanceVisionClient = None  # type: ignore[assignment]
         GeoBlockedError = DownloadError
         st.caption(
-            "Proxy support needs a full app reboot after deployment; using the "
-            "already-loaded downloader for now."
+            "Proxy/archive support needs a full app reboot after deployment; using "
+            "the already-loaded downloader for now."
         )
 
     active = ctx.get("data")
@@ -6030,6 +6032,17 @@ def page_download(ctx: Dict[str, Any]) -> None:
             "Format",
             fmt_options,
             index=fmt_options.index(fmt_default),
+        )
+
+        source = st.selectbox(
+            "Data source",
+            ["Binance Vision archive (no proxy needed)", "Binance REST API"],
+            help=(
+                "The Vision archive serves daily/monthly CSV files and works when the "
+                "REST API is geo-blocked. It is published after each UTC day closes, "
+                "so the most recent hours may lag. Select the REST API only if you "
+                "have configured a working proxy below."
+            ),
         )
 
         c5, c6 = st.columns(2)
@@ -6153,7 +6166,7 @@ def page_download(ctx: Dict[str, Any]) -> None:
         preview_target = destination
     proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
     try:
-        client = BinanceKlinesClient(
+        api_client = BinanceKlinesClient(
             symbol=symbol,
             interval=interval,
             market="futures",
@@ -6164,62 +6177,97 @@ def page_download(ctx: Dict[str, Any]) -> None:
         )
     except TypeError:
         # Older cached module without proxy kwargs: keep the page usable.
-        client = BinanceKlinesClient(
+        api_client = BinanceKlinesClient(
             symbol=symbol, interval=interval, market="futures", min_interval_s=0.25
         )
         st.caption(
             "The running process has an old downloader module. Reboot the app to "
             "enable proxy settings."
         )
+
+    use_archive = source.startswith("Binance Vision")
+    archive_client = None
+    if BinanceVisionClient is not None:
+        try:
+            archive_client = BinanceVisionClient(
+                symbol=symbol, interval=interval, market="futures"
+            )
+        except TypeError:
+            archive_client = None
+    if use_archive and archive_client is None:
+        st.error(
+            "The archive downloader is not loaded in this process. Reboot the app "
+            "from Manage app, then try again."
+        )
+        return
+
     status = st.status("Downloading...", expanded=True)
     # A full-history 15m pull is a few hundred requests, so report real progress
     # instead of an indeterminate spinner.
     bar = st.progress(0.0, text="Starting...")
+    active_client = {"obj": archive_client if use_archive else api_client}
 
     def _report(rows: int, _cursor: pd.Timestamp, total: int) -> None:
         fraction = min(1.0, rows / total) if total else 0.0
         bar.progress(
             fraction,
             text=f"{rows:,} of ~{total:,} candles ({fraction:.0%}) - request "
-                 f"{client.requests_made}",
+                 f"{active_client['obj'].requests_made}",
         )
+
+    def _download_with(selected_client: Any) -> Tuple[Any, Any]:
+        active_client["obj"] = selected_client
+        if amending:
+            fetched, merged_frame = amend_frame(
+                selected_client, active,
+                lookback_days=int(lookback),
+                limit=1000,
+                progress=_report,
+            )
+            save_frame(merged_frame, dest, client=selected_client)
+            return fetched, merged_frame
+        if continuing:
+            # Existing file on disk: update_local_file reads its last stored bar,
+            # fetches only what is newer (plus the optional overlap), merges, and
+            # rewrites the file in place with its provenance sidecar intact.
+            return update_local_file(
+                selected_client, dest,
+                lookback_days=int(lookback),
+                limit=1000,
+                progress=_report,
+            ), None
+        return update_local_file(
+            selected_client, dest,
+            lookback_days=int(lookback),
+            all_history=(window == "All available data"),
+            initial_days=int(days),
+            limit=1000,
+            progress=_report,
+        ), None
 
     try:
         with st.spinner("Fetching candles..."):
-            if amending:
-                result, merged = amend_frame(
-                    client, active,
-                    lookback_days=int(lookback),
-                    limit=1000,
-                    progress=_report,
-                )
-                save_frame(merged, dest, client=client)
-            elif continuing:
-                # Existing file on disk: update_local_file reads its last stored bar,
-                # fetches only what is newer (plus the optional overlap), merges, and
-                # rewrites the file in place with its provenance sidecar intact.
-                result = update_local_file(
-                    client, dest,
-                    lookback_days=int(lookback),
-                    limit=1000,
-                    progress=_report,
-                )
+            if use_archive:
+                result, merged = _download_with(archive_client)
             else:
-                merged = None
-                result = update_local_file(
-                    client, dest,
-                    lookback_days=int(lookback),
-                    all_history=(window == "All available data"),
-                    initial_days=int(days),
-                    limit=1000,
-                    progress=_report,
-                )
+                try:
+                    result, merged = _download_with(api_client)
+                except GeoBlockedError:
+                    if archive_client is None:
+                        raise
+                    status.write(
+                        "Binance REST API is geo-blocked; switching to the Binance "
+                        "Vision archive (no proxy needed)."
+                    )
+                    bar.progress(0.0, text="Switching to archive...")
+                    result, merged = _download_with(archive_client)
     except GeoBlockedError as exc:
         status.update(label="Download failed", state="error")
         st.error(f"{exc}")
         st.caption(
-            "Open **Proxy settings (for HTTP 451)** and enter a relay URL template or "
-            "an HTTP(S) proxy whose egress is allowed by Binance."
+            "Both the REST API and the Vision archive are blocked from this host. "
+            "A proxy in an allowed region is needed, or update the bundled data file "
+            "from a machine/network where Binance is reachable."
         )
         return
     except DownloadError as exc:

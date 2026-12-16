@@ -368,6 +368,11 @@ key and no account are involved, so there is nothing to configure and nothing to
   public klines/exchange-info/time paths and forwards the query string unchanged. It
   still needs egress from an allowed region; if Cloudflare's egress is blocked, use a
   relay hosted elsewhere.
+- **No proxy needed:** choose *Binance Vision archive (no proxy needed)* as the data
+  source. It reads the same candles from Binance's public daily/monthly CSV archive on
+  `data.binance.vision`, which is served from CloudFront and does not use the geo-blocked
+  REST endpoint. It is published after each UTC day closes, so the newest hours may lag.
+  The REST API mode also falls back to the archive automatically on HTTP 451.
 - **Gaps are reported, not hidden.** Missing periods are counted and shown. Exchange
   gaps are real, and the feature builder treats them as elapsed time. BTCUSDT spot is
   notably gappy in 2017-2019 (565 missing 15m periods, the worst a 34-hour outage on
