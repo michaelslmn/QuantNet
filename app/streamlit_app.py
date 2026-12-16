@@ -5918,15 +5918,33 @@ def page_download(ctx: Dict[str, Any]) -> None:
         "451, use the proxy settings below."
     )
 
-    from src.market_data import (
-        INTERVALS,
-        BinanceKlinesClient,
-        DownloadError,
-        GeoBlockedError,
-        amend_frame,
-        save_frame,
-        update_local_file,
-    )
+    try:
+        from src.market_data import (
+            INTERVALS,
+            BinanceKlinesClient,
+            DownloadError,
+            GeoBlockedError,
+            amend_frame,
+            save_frame,
+            update_local_file,
+        )
+    except ImportError:
+        # Streamlit can hot-reload app/streamlit_app.py while keeping an older
+        # src.market_data module cached in sys.modules. Fall back to the direct
+        # client in that case; a full app reboot loads the proxy-capable module.
+        from src.market_data import (
+            INTERVALS,
+            BinanceKlinesClient,
+            DownloadError,
+            amend_frame,
+            save_frame,
+            update_local_file,
+        )
+        GeoBlockedError = DownloadError
+        st.caption(
+            "Proxy support needs a full app reboot after deployment; using the "
+            "already-loaded downloader for now."
+        )
 
     active = ctx.get("data")
     can_amend = active is not None and not active.empty
@@ -6114,15 +6132,25 @@ def page_download(ctx: Dict[str, Any]) -> None:
         dest = Path(destination)
         preview_target = destination
     proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
-    client = BinanceKlinesClient(
-        symbol=symbol,
-        interval=interval,
-        market="futures",
-        base_url=base_url,
-        url_template=proxy_template,
-        proxies=proxies,
-        min_interval_s=0.25,
-    )
+    try:
+        client = BinanceKlinesClient(
+            symbol=symbol,
+            interval=interval,
+            market="futures",
+            base_url=base_url,
+            url_template=proxy_template,
+            proxies=proxies,
+            min_interval_s=0.25,
+        )
+    except TypeError:
+        # Older cached module without proxy kwargs: keep the page usable.
+        client = BinanceKlinesClient(
+            symbol=symbol, interval=interval, market="futures", min_interval_s=0.25
+        )
+        st.caption(
+            "The running process has an old downloader module. Reboot the app to "
+            "enable proxy settings."
+        )
     status = st.status("Downloading...", expanded=True)
     # A full-history 15m pull is a few hundred requests, so report real progress
     # instead of an indeterminate spinner.
