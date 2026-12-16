@@ -130,7 +130,11 @@ def test_audit_page_is_not_a_backtest(app):
 # classifier audit, driven through a real Streamlit runtime
 # ======================================================================================
 def _audit_app():
-    at = AppTest.from_file(str(APP_PATH), default_timeout=600).run()
+    at = AppTest.from_file(str(APP_PATH), default_timeout=600)
+    at.session_state["auth_username"] = "admin"
+    at.session_state["auth_role"] = "admin"
+    at.session_state["auth_display_name"] = "Demo Administrator"
+    at.run()
     assert not at.exception, f"app failed to load: {[e.value for e in at.exception]}"
     at.radio[0].set_value("Classifier audit").run()
     assert not at.exception, (
@@ -206,7 +210,7 @@ def test_audit_page_picks_data_that_actually_matches_the_predictions(app):
     """The default candle file must be one that shares timestamps, not merely the first."""
     sources = app._audit_sources()
     pred = sources[0][0]
-    ctx = {"data_path": str(APP_PATH.parents[1] / "data" / "btcusdt_15m.csv")}
+    ctx = {"data_path": str(APP_PATH.parents[1] / "data" / "sincestart.parquet")}
     candidates = app._data_candidates(ctx)
     matching = [c for c in candidates if app._overlaps(pred, c[0])]
     assert matching, "no candidate data file overlaps the default predictions"
@@ -269,7 +273,11 @@ def test_download_form_has_no_live_feedback_derived_from_the_window(app):
 # bug in the first place.
 # ======================================================================================
 def _download_app():
-    at = AppTest.from_file(str(APP_PATH), default_timeout=180).run()
+    at = AppTest.from_file(str(APP_PATH), default_timeout=180)
+    at.session_state["auth_username"] = "admin"
+    at.session_state["auth_role"] = "admin"
+    at.session_state["auth_display_name"] = "Demo Administrator"
+    at.run()
     assert not at.exception, f"app failed to load: {[e.value for e in at.exception]}"
     at.radio[0].set_value("Download data").run()
     assert not at.exception, f"download page failed: {[e.value for e in at.exception]}"
@@ -404,7 +412,7 @@ def test_amend_writes_the_file_and_switches_the_dashboard_to_it(tmp_path, monkey
     from src.market_data import BinanceKlinesClient, amend_frame, save_frame
 
     base = pd.read_parquet(
-        Path(__file__).resolve().parents[1] / "data" / "BTCUSDT_binance-futures_15m.parquet"
+        Path(__file__).resolve().parents[1] / "data" / "sincestart.parquet"
     )
     # Simulate an upload that stopped days ago.
     stale = base[base["timestamp"] < "2026-09-20"].copy()
@@ -426,7 +434,7 @@ def test_amend_writes_the_file_and_switches_the_dashboard_to_it(tmp_path, monkey
 def test_sidebar_override_makes_the_amended_file_the_active_data():
     """The override is what makes an amend visible on every other page."""
     at = _download_app()
-    amended = Path(__file__).resolve().parents[1] / "data" / "BTCUSDT_binance-futures_15m.parquet"
+    amended = Path(__file__).resolve().parents[1] / "data" / "sincestart.parquet"
 
     at.session_state["active_data_override"] = str(amended)
     at.run()

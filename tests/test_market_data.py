@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import pandas as pd
 import pytest
@@ -32,6 +33,8 @@ from src.market_data import (
     BinanceKlinesClient,
     DownloadError,
     DownloadResult,
+    GeoBlockedError,
+    render_request_url,
     amend_frame,
     find_gaps,
     interval_to_millis,
@@ -64,10 +67,18 @@ def make_kline(open_ms: int, *, close: float = 100.0) -> list:
 
 
 class FakeResponse:
-    def __init__(self, payload, status_code=200, headers=None):
+    def __init__(self, payload, status_code=200, headers=None, text=None):
         self._payload = payload
         self.status_code = status_code
         self.headers = headers or {}
+        if text is not None:
+            self.text = text
+        elif isinstance(payload, str):
+            self.text = payload
+        elif isinstance(payload, Exception):
+            self.text = str(payload)
+        else:
+            self.text = json.dumps(payload)
 
     def json(self):
         if isinstance(self._payload, Exception):
@@ -84,7 +95,7 @@ class FakeSession:
         self.urls = []
         self.error_sequence = list(error_sequence or [])
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, **kwargs):
         self.calls.append(dict(params or {}))
         self.urls.append(url)
         if self.error_sequence:
@@ -269,6 +280,42 @@ def test_http_400_raises_a_clear_error_naming_the_symbol():
     with pytest.raises(DownloadError) as err:
         client.fetch(NOW - pd.Timedelta(hours=1), NOW)
     assert "BTCUSDT" in str(err.value)
+
+
+def test_http_451_explains_that_a_proxy_is_needed():
+    session = FakeSession(
+        error_sequence=[FakeResponse(
+            {"msg": "Service unavailable from a restricted location"}, status_code=451
+        )]
+    )
+    client = make_client(session, market="futures", max_retries=3)
+    with pytest.raises(GeoBlockedError, match="proxy URL template"):
+        client.fetch(NOW - pd.Timedelta(hours=1), NOW)
+    assert client.requests_made == 1, "a geo block must not be retried"
+
+
+def test_proxy_template_sends_complete_encoded_target_url():
+    rows = [make_kline(NOW.value // 1_000_000)]
+    session = FakeSession(error_sequence=[FakeResponse(rows)])
+    client = make_client(
+        session,
+        market="futures",
+        url_template="https://proxy.test/raw?url={urlencoded}",
+        max_retries=1,
+    )
+    result, frame = client.fetch(NOW - pd.Timedelta(minutes=15), NOW, drop_incomplete=False)
+
+    assert len(frame) == 1
+    assert session.calls[0] == {}, "query params must be embedded in the proxied URL"
+    assert session.urls[0].startswith("https://proxy.test/raw?url=")
+    decoded = unquote(session.urls[0].split("url=", 1)[1])
+    assert decoded.startswith("https://fapi.binance.com/fapi/v1/klines?")
+    assert "symbol=BTCUSDT" in decoded
+
+
+def test_proxy_template_must_contain_a_placeholder():
+    with pytest.raises(DownloadError, match="urlencoded"):
+        render_request_url("https://proxy.test/no-placeholder", "https://fapi.binance.com/x")
 
 
 def test_rate_limit_is_retried_and_honours_retry_after():

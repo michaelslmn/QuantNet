@@ -294,6 +294,51 @@ def _read_only_deployment() -> bool:
     return bool(os.environ.get("VERCEL") or os.environ.get("QUANTNET_READ_ONLY"))
 
 
+def _st_secret(*names: str) -> str:
+    """Read the first configured Streamlit secret without failing on local runs."""
+    try:
+        secrets = st.secrets
+    except Exception:
+        return ""
+    for name in names:
+        try:
+            value = secrets.get(name, "")
+        except Exception:
+            try:
+                value = secrets[name]
+            except Exception:
+                continue
+        if value:
+            return str(value).strip()
+    return ""
+
+
+def _apply_proxy_secrets() -> None:
+    """Mirror proxy secrets into the environment that ``requests`` reads."""
+    for name in (
+        "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+        "ALL_PROXY", "all_proxy",
+    ):
+        value = _st_secret(name)
+        if value:
+            os.environ[name.upper()] = value
+            os.environ[name.lower()] = value
+
+
+def _futures_base_url_default() -> str:
+    return (
+        _st_secret("BINANCE_FUTURES_BASE_URL", "QUANTNET_BINANCE_FUTURES_BASE_URL")
+        or "https://fapi.binance.com"
+    )
+
+
+def _proxy_template_default() -> str:
+    return (
+        _st_secret("BINANCE_PROXY_URL_TEMPLATE", "QUANTNET_BINANCE_PROXY_URL_TEMPLATE")
+        or "{url}"
+    )
+
+
 def render_login() -> bool:
     """Render the sign-in screen; return True when the session is authenticated."""
     if not _auth_enabled():
@@ -5869,13 +5914,15 @@ def page_download(ctx: Dict[str, Any]) -> None:
     st.caption(
         "Fetches USD-M futures OHLCV candles from the Binance public REST API "
         "(the `fapi` klines endpoint only). No API key and no account are needed, "
-        "because it uses the public klines endpoint only."
+        "because it uses the public klines endpoint only. If Binance returns HTTP "
+        "451, use the proxy settings below."
     )
 
     from src.market_data import (
         INTERVALS,
         BinanceKlinesClient,
         DownloadError,
+        GeoBlockedError,
         amend_frame,
         save_frame,
         update_local_file,
@@ -5990,6 +6037,37 @@ def page_download(ctx: Dict[str, Any]) -> None:
                  "run caught a bar while it was still forming.",
         )
 
+        _apply_proxy_secrets()
+        with st.expander("Proxy settings (for HTTP 451)", expanded=False):
+            st.caption(
+                "HTTP 451 means Binance is blocking the host's region. Point the "
+                "request through a relay whose egress is in an allowed region. "
+                "Secrets can also supply `BINANCE_FUTURES_BASE_URL`, "
+                "`BINANCE_PROXY_URL_TEMPLATE`, and `HTTPS_PROXY`."
+            )
+            base_col, template_col = st.columns(2)
+            base_url = base_col.text_input(
+                "Futures API base URL",
+                value=_futures_base_url_default(),
+                help="Use this if your relay mirrors Binance's `/fapi/v1/klines` path.",
+            )
+            proxy_template = template_col.text_input(
+                "Proxy URL template",
+                value=_proxy_template_default(),
+                help=(
+                    "Use `{url}` for a raw relay, or `{urlencoded}` for a query-string "
+                    "relay, e.g. `https://proxy.example/raw?url={urlencoded}`."
+                ),
+            )
+            proxy_url = st.text_input(
+                "HTTP(S) proxy URL (optional)",
+                value=os.getenv("HTTPS_PROXY", ""),
+                help=(
+                    "A normal HTTP/HTTPS proxy. It must exit in a region Binance "
+                    "allows; otherwise HTTP 451 will remain."
+                ),
+            )
+
         if continuing:
             # The file is rewritten in place, so there is nothing to type: the format
             # and path the file already has win over anything chosen here.
@@ -6035,8 +6113,15 @@ def page_download(ctx: Dict[str, Any]) -> None:
 
         dest = Path(destination)
         preview_target = destination
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
     client = BinanceKlinesClient(
-        symbol=symbol, interval=interval, market="futures", min_interval_s=0.25
+        symbol=symbol,
+        interval=interval,
+        market="futures",
+        base_url=base_url,
+        url_template=proxy_template,
+        proxies=proxies,
+        min_interval_s=0.25,
     )
     status = st.status("Downloading...", expanded=True)
     # A full-history 15m pull is a few hundred requests, so report real progress
@@ -6081,6 +6166,14 @@ def page_download(ctx: Dict[str, Any]) -> None:
                     limit=1000,
                     progress=_report,
                 )
+    except GeoBlockedError as exc:
+        status.update(label="Download failed", state="error")
+        st.error(f"{exc}")
+        st.caption(
+            "Open **Proxy settings (for HTTP 451)** and enter a relay URL template or "
+            "an HTTP(S) proxy whose egress is allowed by Binance."
+        )
+        return
     except DownloadError as exc:
         status.update(label="Download failed", state="error")
         st.error(f"{exc}")

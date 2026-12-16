@@ -355,6 +355,19 @@ key and no account are involved, so there is nothing to configure and nothing to
   Re-run later to pick it up once it closes.
 - **Rate limits are respected.** `418`/`429` responses are retried after the interval
   the server asks for in `Retry-After`, and requests are paced.
+- **HTTP 451 / geo-blocking can be routed through a proxy.** The Download page has a
+  *Proxy settings (for HTTP 451)* expander. Use *Futures API base URL* if your relay
+  mirrors `/fapi/v1/klines`; use *Proxy URL template* if it fetches a full URL. The
+  template supports `{url}` (raw target) and `{urlencoded}` (percent-encoded target),
+  e.g. `https://proxy.example/raw?url={urlencoded}`. A normal HTTP(S) proxy can also be
+  entered, but it must exit in a region Binance allows. In Streamlit Cloud these can be
+  provided as secrets: `BINANCE_FUTURES_BASE_URL`, `BINANCE_PROXY_URL_TEMPLATE`, and
+  `HTTPS_PROXY`.
+- A minimal Cloudflare Worker relay is included at `deploy/binance-proxy-worker.js`.
+  Deploy it and point *Futures API base URL* at the worker URL. The worker only allows
+  public klines/exchange-info/time paths and forwards the query string unchanged. It
+  still needs egress from an allowed region; if Cloudflare's egress is blocked, use a
+  relay hosted elsewhere.
 - **Gaps are reported, not hidden.** Missing periods are counted and shown. Exchange
   gaps are real, and the feature builder treats them as elapsed time. BTCUSDT spot is
   notably gappy in 2017-2019 (565 missing 15m periods, the worst a 34-hour outage on

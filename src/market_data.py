@@ -30,6 +30,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 import pandas as pd
 import requests
@@ -83,6 +84,32 @@ _OHLCV = ["open", "high", "low", "close", "volume"]
 
 class DownloadError(RuntimeError):
     """Raised when the exchange cannot satisfy the request."""
+
+
+class GeoBlockedError(DownloadError):
+    """Binance refused the request because of the host's region (HTTP 451)."""
+
+
+#: By default requests go straight to Binance. A relay/proxy can be supplied by
+#: setting a URL template here, in Streamlit secrets, or from the Download page.
+#: ``{url}`` is inserted raw; ``{urlencoded}`` is percent-encoded, which is what
+#: query-string proxies (e.g. ``https://proxy.example/raw?url={urlencoded}``) need.
+DEFAULT_URL_TEMPLATE = "{url}"
+
+
+def render_request_url(template: Optional[str], target_url: str) -> str:
+    """Render a user-supplied proxy template around the real Binance URL."""
+    value = (template or DEFAULT_URL_TEMPLATE).strip()
+    if not value or value == DEFAULT_URL_TEMPLATE:
+        return target_url
+    if "{urlencoded}" in value:
+        return value.replace("{urlencoded}", quote(target_url, safe=""))
+    if "{url}" in value:
+        return value.replace("{url}", target_url)
+    raise DownloadError(
+        "Proxy URL template must contain `{url}` or `{urlencoded}` so the app can "
+        "insert the Binance request URL."
+    )
 
 
 @dataclass
@@ -199,6 +226,8 @@ class BinanceKlinesClient:
         *,
         market: str = "spot",
         base_url: Optional[str] = None,
+        url_template: Optional[str] = None,
+        proxies: Optional[Dict[str, str]] = None,
         session: Optional[requests.Session] = None,
         timeout: float = 20.0,
         max_retries: int = 3,
@@ -216,6 +245,8 @@ class BinanceKlinesClient:
             )
         default_base, self._klines_path = MARKETS[self.market]
         self.base_url = (base_url or default_base).rstrip("/")
+        self.url_template = (url_template or DEFAULT_URL_TEMPLATE).strip()
+        self.proxies = proxies or None
         self.session = session or requests.Session()
         self.timeout = timeout
         self.max_retries = max(1, int(max_retries))
@@ -235,22 +266,68 @@ class BinanceKlinesClient:
         if remaining > 0:
             self.sleep(remaining)
 
+    def _request_target(self, params: Dict[str, Any]) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Return the URL to request and the query params to send with it.
+
+        Direct requests keep using ``params=`` so tests and provenance records stay
+        simple. A proxy template must receive the complete target URL, including its
+        query string, because query-string relays need to encode the whole Binance URL.
+        """
+        direct_url = f"{self.base_url}{self._klines_path}"
+        if self.url_template == DEFAULT_URL_TEMPLATE:
+            return direct_url, dict(params)
+        prepared = requests.Request("GET", direct_url, params=params).prepare()
+        target_url = prepared.url or direct_url
+        return render_request_url(self.url_template, target_url), None
+
+    def source_label(self) -> str:
+        """Human-readable source for the provenance sidecar."""
+        return render_request_url(self.url_template, f"{self.base_url}{self._klines_path}")
+
+    @staticmethod
+    def _decode_json(response: Any, url: str) -> Any:
+        """Parse JSON from a direct Binance reply or a text-rendering proxy."""
+        try:
+            payload = response.json()
+        except ValueError:
+            text = str(getattr(response, "text", "") or "")
+            marker = "Markdown Content:"
+            if marker in text:
+                text = text.split(marker, 1)[1].strip()
+            try:
+                payload = json.loads(text)
+            except ValueError as exc:
+                raise DownloadError(f"Malformed JSON from {url}: {exc}") from exc
+        if isinstance(payload, dict) and "msg" in payload:
+            message = str(payload.get("msg", ""))
+            if "451" in message or "restricted location" in message.lower():
+                raise GeoBlockedError(
+                    "Binance returned HTTP 451 through the proxy: the proxy's egress "
+                    "region is also blocked. Use a relay in an allowed region."
+                )
+        return payload
+
     def _get(self, params: Dict[str, Any]) -> Any:
-        url = f"{self.base_url}{self._klines_path}"
+        url, request_params = self._request_target(params)
         last_error: Optional[Exception] = None
 
         for attempt in range(self.max_retries):
             self._pace()
             self._last_request_at = time.monotonic()
+            kwargs: Dict[str, Any] = {"timeout": self.timeout}
+            if request_params is not None:
+                kwargs["params"] = request_params
+            if self.proxies:
+                kwargs["proxies"] = self.proxies
             try:
-                response = self.session.get(url, params=params, timeout=self.timeout)
+                response = self.session.get(url, **kwargs)
                 self.requests_made += 1
             except requests.RequestException as exc:
                 last_error = exc
                 self.sleep(min(2 ** attempt, 8))
                 continue
 
-            # 418/429 are Binance's throttle signals and carry a Retry-After.
+            # Binance uses 418/429 as throttle signals. A proxy may surface those too.
             if response.status_code in (418, 429):
                 retry_after = _retry_after_seconds(response)
                 wait = retry_after if retry_after is not None else min(2 ** attempt, 30)
@@ -259,6 +336,14 @@ class BinanceKlinesClient:
                 )
                 self.sleep(wait)
                 continue
+
+            if response.status_code == 451:
+                raise GeoBlockedError(
+                    "HTTP 451 from Binance: this endpoint is geo-blocked for the host "
+                    "running the app. Set a proxy URL template on the Download page "
+                    "(or BINANCE_PROXY_URL_TEMPLATE in Streamlit secrets) that routes "
+                    "through an allowed region, then try again."
+                )
 
             if response.status_code == 400:
                 raise DownloadError(
@@ -271,9 +356,11 @@ class BinanceKlinesClient:
                 continue
 
             try:
-                return response.json()
-            except ValueError as exc:
-                last_error = DownloadError(f"Malformed JSON from {url}: {exc}")
+                return self._decode_json(response, url)
+            except GeoBlockedError:
+                raise
+            except DownloadError as exc:
+                last_error = exc
                 self.sleep(min(2 ** attempt, 8))
 
         raise DownloadError(str(last_error) or "Download failed for an unknown reason")
@@ -393,7 +480,7 @@ def save_frame(
                 "symbol": client.symbol,
                 "interval": client.interval,
                 "market": client.market,
-                "source": f"{client.base_url}{client._klines_path}",
+                "source": client.source_label(),
                 "rows": int(len(frame)),
                 "first": frame.index[0].isoformat(),
                 "last": frame.index[-1].isoformat(),
