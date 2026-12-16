@@ -40,7 +40,12 @@ from scripts.dataset_manifest import (  # noqa: E402
     validate_dataset,
     write_manifest,
 )
-from src.market_data import BinanceKlinesClient, update_local_file  # noqa: E402
+from src.market_data import (  # noqa: E402
+    BinanceKlinesClient,
+    BinanceVisionClient,
+    GeoBlockedError,
+    update_local_file,
+)
 
 
 def _row_count(path: Path) -> int:
@@ -95,15 +100,51 @@ def main() -> None:
         if target_meta.exists():
             shutil.copy2(target_meta, candidate_meta)
 
+    def prepare_candidate() -> None:
+        """Start each download attempt from the last known good bytes."""
+        candidate.unlink(missing_ok=True)
+        candidate_meta.unlink(missing_ok=True)
+        if target.exists():
+            shutil.copy2(target, candidate)
+            if target_meta.exists():
+                shutil.copy2(target_meta, candidate_meta)
+
     promoted = False
     try:
-        result = update_local_file(
-            client,
-            candidate,
-            lookback_days=lookback_days,
-            limit=1000,
-            drop_incomplete=True,
-        )
+        try:
+            result = update_local_file(
+                client,
+                candidate,
+                lookback_days=lookback_days,
+                limit=1000,
+                drop_incomplete=True,
+            )
+            source_used = "Binance REST API"
+        except GeoBlockedError as exc:
+            # GitHub-hosted runners can themselves be geo-blocked. The project's
+            # existing Vision archive fallback is served from CloudFront and works
+            # without a proxy; it publishes a UTC day only after that day closes.
+            print(f"Binance REST API geo-blocked: {exc}", file=sys.stderr)
+            print(
+                "Falling back to Binance Vision archive (latest published complete day).",
+                file=sys.stderr,
+            )
+            prepare_candidate()
+            vision = BinanceVisionClient(
+                symbol=symbol,
+                interval=interval,
+                market="futures",
+                min_interval_s=0.25,
+            )
+            result = update_local_file(
+                vision,
+                candidate,
+                lookback_days=lookback_days,
+                limit=1000,
+                drop_incomplete=True,
+            )
+            source_used = "Binance Vision archive"
+        print(f"Data source used: {source_used}")
         print(result.summary())
         downloaded = int(result.rows_written) + int(getattr(result, "duplicates_removed", 0))
         print(f"Downloaded candle count: {downloaded:,}")

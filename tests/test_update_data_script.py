@@ -136,6 +136,41 @@ def test_invalid_candidate_preserves_last_known_good_dataset(monkeypatch, capsys
     assert "Last known good dataset preserved" in err
 
 
+def test_geo_blocked_rest_falls_back_to_vision(monkeypatch, capsys, tmp_path):
+    module, data, manifest = _prepare(monkeypatch, tmp_path)
+
+    from src.market_data import GeoBlockedError
+
+    calls = []
+
+    def fake_update(client, target, **kwargs):
+        calls.append(client)
+        if len(calls) == 1:
+            raise GeoBlockedError("HTTP 451")
+        frame = pd.read_parquet(target)
+        extra = frame.iloc[[-1]].copy()
+        extra["timestamp"] = [frame["timestamp"].max() + pd.Timedelta(minutes=15)]
+        pd.concat([frame, extra], ignore_index=True).to_parquet(target, index=False)
+        return SimpleNamespace(
+            summary=lambda: "vision summary",
+            last=extra["timestamp"].iloc[0],
+            rows_written=1,
+            duplicates_removed=0,
+        )
+
+    monkeypatch.setattr(module, "BinanceKlinesClient", lambda **kwargs: SimpleNamespace(source="rest"))
+    monkeypatch.setattr(module, "BinanceVisionClient", lambda **kwargs: SimpleNamespace(source="vision"))
+    monkeypatch.setattr(module, "update_local_file", fake_update)
+
+    module.main()
+
+    out = capsys.readouterr().out
+    assert calls[0].source == "rest"
+    assert calls[1].source == "vision"
+    assert "Data source used: Binance Vision archive" in out
+    assert len(pd.read_parquet(data)) == 4
+
+
 def test_updater_rejects_a_proxy_template_without_a_placeholder(monkeypatch):
     module = _load_module()
     monkeypatch.setenv("BINANCE_PROXY_URL_TEMPLATE", "https://proxy.test/no-placeholder")
