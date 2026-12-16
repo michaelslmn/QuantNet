@@ -6040,8 +6040,8 @@ def page_download(ctx: Dict[str, Any]) -> None:
             help=(
                 "The Vision archive serves daily/monthly CSV files and works when the "
                 "REST API is geo-blocked. It is published after each UTC day closes, "
-                "so the most recent hours may lag. Select the REST API only if you "
-                "have configured a working proxy below."
+                "so the newest available 15m bar is 23:45 UTC of the previous day. "
+                "Select the REST API only if you have configured a working proxy below."
             ),
         )
 
@@ -6288,6 +6288,15 @@ def page_download(ctx: Dict[str, Any]) -> None:
     else:
         status.update(label="Already up to date", state="complete")
         st.info(result.summary())
+
+    if use_archive and result.last is not None:
+        today = pd.Timestamp.now(tz="UTC")
+        st.info(
+            f"Latest published 15m bar: **{fmt_ts(result.last, with_tz=False)} UTC**. "
+            f"Binance Vision publishes each UTC day only after it closes, so "
+            f"{today:%Y-%m-%d} data appears after that day ends. This is an archive "
+            "cutoff, not a failed download."
+        )
 
     for warning in result.warnings:
         st.warning(warning)
