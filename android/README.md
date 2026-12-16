@@ -5,7 +5,19 @@ Small Android app with one job: trigger the GitHub Actions workflow that refresh
 Binance request). The GitHub-hosted runner downloads the latest complete 15m candle,
 commits the file, and Streamlit Cloud auto-redeploys.
 
-## Build
+## Build without Android Studio
+
+A GitHub Actions workflow builds the APK for you:
+
+1. Open <https://github.com/michaelslmn/QuantNet/actions/workflows/build-android.yml>.
+2. Open the latest run, or click **Run workflow** to start a new one.
+3. When it finishes, download the `quantnet-data-updater-apk` artifact.
+4. Unzip it and install `app-debug.apk` on your Android phone.
+5. Allow **Install unknown apps** for the browser/file manager you use to open it.
+
+Artifacts expire after 30 days; re-run the workflow to get a fresh one.
+
+## Build locally
 
 1. Open Android Studio.
 2. Choose **Open** and select this `android/` folder.
