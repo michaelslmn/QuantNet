@@ -8,7 +8,7 @@ on:
       - ".github/workflows/build-android.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -48,10 +48,24 @@ jobs:
       - name: Build debug APK
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: quantnet-data-updater-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$APK" --clobber
+          else
+            gh release create latest "$APK" \
+              --title "QuantNet Android Data Updater" \
+              --notes "Install this APK to trigger the GitHub Action that refreshes BTCUSDT 15m futures data."
+          fi

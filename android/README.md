@@ -7,14 +7,15 @@ commits the file, and Streamlit Cloud auto-redeploys.
 
 ## Build without Android Studio
 
-A GitHub Actions workflow builds the APK for you:
+A GitHub Actions workflow builds and publishes the APK for you.
 
-1. Open <https://github.com/michaelslmn/QuantNet/actions/workflows/build-android.yml>.
-2. Open the latest run, or click **Run workflow** to start a new one.
-3. When it finishes, download the `quantnet-data-updater-apk` artifact.
-4. Unzip it and install `app-debug.apk` on your Android phone.
-5. Allow **Install unknown apps** for the browser/file manager you use to open it.
+**Direct install link:** <https://github.com/michaelslmn/QuantNet/releases/latest/download/app-debug.apk>
 
+Open that link on your Android phone, allow **Install unknown apps** for your browser,
+and install. The `latest` release is overwritten by every successful build.
+
+You can also download the zipped artifact from
+<https://github.com/michaelslmn/QuantNet/actions/workflows/build-android.yml>.
 Artifacts expire after 30 days; re-run the workflow to get a fresh one.
 
 ## Build locally
