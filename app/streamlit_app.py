@@ -339,6 +339,28 @@ def _render_sidebar_auth(user: Optional[User]) -> None:
         st.rerun()
 
 
+def _resolve_model_path(model_path: str) -> str:
+    """Return an existing model bundle path, with safe fallbacks for hosted deploys."""
+    p = Path(model_path)
+    if not p.is_absolute():
+        p = ROOT / p
+    if p.exists():
+        return str(p)
+
+    candidates = [
+        ROOT / "models" / "hmm_model.pkl",
+        ROOT / "models" / "hmm_regime.pkl",
+        ROOT / "models" / "regime_model.pkl",
+    ]
+    models_dir = ROOT / "models"
+    if models_dir.exists():
+        candidates.extend(sorted(models_dir.glob("*.pkl")))
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return str(p)
+
+
 def sidebar(user: Optional[User] = None) -> Dict[str, Any]:
     cfg = get_config()
     st.sidebar.title("Regime detector")
@@ -348,11 +370,10 @@ def sidebar(user: Optional[User] = None) -> Dict[str, Any]:
     if not can_upload:
         st.session_state.pop("active_data_override", None)
 
-    model_path = st.sidebar.text_input(
-        "Model bundle", value=str(cfg.get("outputs.model_path", "models/hmm_model.pkl"))
+    configured_model_path = str(cfg.get("outputs.model_path", "models/hmm_model.pkl"))
+    model_path = _resolve_model_path(
+        st.sidebar.text_input("Model bundle", value=configured_model_path)
     )
-    if not Path(model_path).is_absolute():
-        model_path = str(ROOT / model_path)
 
     _default_data = str(cfg.get("data.path", "data/btcusdt_15m.csv"))
     if not Path(_default_data).is_absolute():
@@ -470,6 +491,9 @@ def require_artifacts(ctx: Dict[str, Any]) -> bool:
         "```"
     )
     st.info(f"Expected model bundle: `{ctx['model_path']}`")
+    models_dir = ROOT / "models"
+    found = sorted(p.name for p in models_dir.glob("*.pkl")) if models_dir.exists() else []
+    st.caption(f"Models dir exists: {models_dir.exists()} | .pkl files found: {found or 'none'}")
     return False
 
 
