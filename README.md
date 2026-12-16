@@ -373,6 +373,19 @@ key and no account are involved, so there is nothing to configure and nothing to
   `data.binance.vision`, which is served from CloudFront and does not use the geo-blocked
   REST endpoint. It is published after each UTC day closes, so the newest hours may lag.
   The REST API mode also falls back to the archive automatically on HTTP 451.
+
+### Automatic latest-data updates from GitHub
+
+For a live tail without waiting for the Vision archive, GitHub Actions refreshes
+`data/sincestart.parquet` from the Binance **REST API** using GitHub-hosted runners,
+which are outside the region that blocks Streamlit Cloud. The workflow
+`.github/workflows/update-data.yml` runs hourly and can also be dispatched manually.
+It re-fetches the last 2 days of 15m futures candles and commits only when the data
+changes, which triggers a Streamlit Cloud redeploy.
+
+`scripts/update_data_from_binance.py` is the same updater runnable by hand. A minimal
+Android client lives in `android/`; it only asks GitHub to run the workflow, so the
+phone does not need Binance access. See `android/README.md` for build and token steps.
 - **Gaps are reported, not hidden.** Missing periods are counted and shown. Exchange
   gaps are real, and the feature builder treats them as elapsed time. BTCUSDT spot is
   notably gappy in 2017-2019 (565 missing 15m periods, the worst a 34-hour outage on

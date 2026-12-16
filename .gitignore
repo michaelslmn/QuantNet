@@ -25,8 +25,7 @@ data/*
 !data/sincestart.parquet.meta.json
 
 # ---- Model artifacts ----
-models/*.pkl
-models/*.joblib
+# (Hosted demo bundles are committed so Streamlit Cloud can load the app.)
 
 # ---- Outputs (ignore payload; keep small hosted demo artifacts) ----
 outputs/*
@@ -55,8 +54,6 @@ Thumbs.db
 .pytest_cache/
 outputs_smoke/
 *.log
-*.parquet
-*.parquet.meta.json
 prof_er.*
 pytest*.txt
 pytest_*.txt
@@ -68,3 +65,8 @@ full.txt
 nul
 .vercel
 .env*
+
+# ---- Android updater app ----
+android/.gradle/
+android/local.properties
+android/*.iml
