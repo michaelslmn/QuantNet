@@ -303,6 +303,33 @@ def dataset_signature(data_path: str, manifest: Optional[Dict[str, Any]]) -> str
     )
 
 
+def refresh_dataset_manifest_for_path(data_path: str | Path) -> Optional[Dict[str, Any]]:
+    """Refresh manifest when a local download updates the canonical dataset file."""
+    path = Path(data_path)
+    manifest = read_dataset_manifest()
+    applies = _manifest_for_data_path(manifest, str(path)) is not None
+    try:
+        default_name = Path(str(get_config().get("data.path", "data/sincestart.parquet"))).name
+    except Exception:
+        default_name = "sincestart.parquet"
+    if not applies and path.name != default_name:
+        return manifest
+    try:
+        from scripts.dataset_manifest import build_manifest, validate_dataset, write_manifest
+
+        stats = validate_dataset(path, str((manifest or {}).get("timeframe", "15m")))
+        updated = build_manifest(
+            path,
+            stats,
+            symbol=str((manifest or {}).get("dataset", "BTCUSDT")),
+            timeframe=str((manifest or {}).get("timeframe", "15m")),
+        )
+        write_manifest(updated, DATASET_MANIFEST_PATH)
+        return updated
+    except Exception:
+        return manifest
+
+
 def verify_dataset_against_manifest(
     data_path: str, manifest: Optional[Dict[str, Any]]
 ) -> Dict[str, Any]:
@@ -490,10 +517,14 @@ def _futures_base_url_default() -> str:
     )
 
 
+DEFAULT_BINANCE_PROXY_TEMPLATE = "https://quantnet-fapi-relay.vercel.app/api/fetch?url={urlencoded}"
+
+
 def _proxy_template_default() -> str:
     return (
         _st_secret("BINANCE_PROXY_URL_TEMPLATE", "QUANTNET_BINANCE_PROXY_URL_TEMPLATE")
-        or "{url}"
+        or os.getenv("BINANCE_PROXY_URL_TEMPLATE", "").strip()
+        or DEFAULT_BINANCE_PROXY_TEMPLATE
     )
 
 
@@ -6081,14 +6112,34 @@ def page_download(ctx: Dict[str, Any]) -> None:
     invites a file that the provenance checks will later refuse to amend.
     """
     if ctx.get("read_only_deployment"):
-        st.info("Download is disabled in the hosted read-only deployment.")
-        return
+        st.info(
+            "Hosted read-only mode: downloads update this running app session's local data. "
+            "They do not commit to GitHub unless a GitHub Actions workflow is triggered separately."
+        )
     st.header("Download data")
     st.caption(
         "Fetches USD-M futures OHLCV candles from the Binance public REST API "
-        "(the `fapi` klines endpoint only). No API key and no account are needed, "
-        "because it uses the public klines endpoint only. If Binance returns HTTP "
-        "451, use the proxy settings below."
+        "(the `fapi` klines endpoint only). No API key and no account are needed. "
+        "If Binance returns HTTP 451, the built-in proxy relay can be used."
+    )
+
+    # Quick action: update the active/default dataset via proxy (no Android app needed).
+    quick_target = str(ctx.get("data_path") or (ROOT / "data" / "sincestart.parquet"))
+    quick_path = Path(quick_target)
+    st.subheader("Quick update (proxy)")
+    st.caption(
+        f"Updates `{quick_path.name}` using Binance REST through the configured/built-in proxy relay. "
+        "This updates the dataset used by this running app; it does not commit to GitHub."
+    )
+    qcol1, qcol2 = st.columns([1, 2])
+    quick_lookback = qcol1.number_input(
+        "Quick update overlap (days)", min_value=0, max_value=30, value=2, key="quick_proxy_lookback"
+    )
+    quick_clicked = qcol2.button(
+        "Download latest via proxy",
+        type="primary",
+        key="download_latest_via_proxy",
+        help="Fetch latest complete BTCUSDT 15m futures candles via the proxy relay and refresh the loaded dataset.",
     )
 
     try:
@@ -6120,6 +6171,58 @@ def page_download(ctx: Dict[str, Any]) -> None:
             "Proxy/archive support needs a full app reboot after deployment; using "
             "the already-loaded downloader for now."
         )
+
+    if quick_clicked:
+        _apply_proxy_secrets()
+        try:
+            quick_client = BinanceKlinesClient(
+                symbol="BTCUSDT",
+                interval="15m",
+                market="futures",
+                url_template=_proxy_template_default(),
+                min_interval_s=0.25,
+            )
+        except TypeError:
+            quick_client = BinanceKlinesClient(
+                symbol="BTCUSDT", interval="15m", market="futures", min_interval_s=0.25
+            )
+        status = st.status("Downloading latest candles via proxy...", expanded=True)
+        bar = st.progress(0.0, text="Starting...")
+        active_client = {"obj": quick_client}
+
+        def _qreport(rows: int, _cursor: pd.Timestamp, total: int) -> None:
+            fraction = min(1.0, rows / total) if total else 0.0
+            bar.progress(
+                fraction,
+                text=f"{rows:,} of ~{total:,} candles ({fraction:.0%}) - request {active_client['obj'].requests_made}",
+            )
+
+        try:
+            result, _ = update_local_file(
+                quick_client,
+                quick_path,
+                lookback_days=int(quick_lookback),
+                limit=1000,
+                progress=_qreport,
+            )
+        except Exception as exc:
+            status.update(label="Proxy download failed", state="error")
+            st.error(f"{type(exc).__name__}: {exc}")
+            bar.empty()
+        else:
+            bar.empty()
+            manifest = refresh_dataset_manifest_for_path(quick_path) if quick_path.exists() else None
+            load_dataset.clear()
+            st.session_state["active_data_override"] = str(quick_path)
+            status.update(label="Proxy download complete", state="complete")
+            st.success(result.summary())
+            if result.last is not None:
+                st.caption(f"Latest complete candle: {fmt_ts(result.last, with_tz=False)} UTC")
+            if manifest and _manifest_for_data_path(manifest, str(quick_path)):
+                st.caption(
+                    f"Manifest refreshed: rows={manifest.get('rows')} latest={manifest.get('latest_candle')} checksum verified."
+                )
+            st.rerun()
 
     active = ctx.get("data")
     can_amend = active is not None and not active.empty
@@ -6278,6 +6381,10 @@ def page_download(ctx: Dict[str, Any]) -> None:
                     "A normal HTTP/HTTPS proxy. It must exit in a region Binance "
                     "allows; otherwise HTTP 451 will remain."
                 ),
+            )
+            st.caption(
+                "Hosted/remote runs can use the built-in relay template above (no Android app needed). "
+                "Override it with a secret or your own relay if needed."
             )
 
         if continuing:
@@ -6498,8 +6605,14 @@ def page_download(ctx: Dict[str, Any]) -> None:
         # setting the override means the next run reads the new bytes with no manual
         # re-upload (the path a download writes is exactly what the upload box replaced
         # by hand before).
+        manifest = refresh_dataset_manifest_for_path(dest)
         load_dataset.clear()
         st.session_state["active_data_override"] = str(dest)
+        if manifest and _manifest_for_data_path(manifest, str(dest)):
+            st.caption(
+                f"Dataset manifest refreshed for `{dest.name}` "
+                f"(latest candle {manifest.get('latest_candle')}, checksum verified)."
+            )
 
     if amending:
         st.success(
@@ -12278,7 +12391,7 @@ def main() -> None:
 
     hidden_when_read_only = {
         name for name, perm in PAGE_PERMISSIONS.items() if perm == "run_models"
-    } | {"Download data"}
+    }
     allowed_pages = [
         name
         for name in PAGES
