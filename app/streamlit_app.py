@@ -6198,7 +6198,7 @@ def page_download(ctx: Dict[str, Any]) -> None:
             )
 
         try:
-            result, _ = update_local_file(
+            result = update_local_file(
                 quick_client,
                 quick_path,
                 lookback_days=int(quick_lookback),
