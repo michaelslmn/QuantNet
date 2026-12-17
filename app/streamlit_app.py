@@ -13,9 +13,11 @@ training has been run once.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -234,15 +236,116 @@ def show_json(obj: Any) -> None:
     st.json(json.dumps(obj, indent=2, default=str))
 
 
+DATASET_MANIFEST_PATH = ROOT / "data" / "dataset_manifest.json"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_dataset_manifest(path: str | Path | None = None) -> Optional[Dict[str, Any]]:
+    p = Path(path) if path is not None else Path(DATASET_MANIFEST_PATH)
+    if not p.exists():
+        return None
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _manifest_for_data_path(
+    manifest: Optional[Dict[str, Any]], data_path: str
+) -> Optional[Dict[str, Any]]:
+    if not manifest:
+        return None
+    manifest_file = str(manifest.get("file", "")).replace("\\", "/").strip()
+    if not manifest_file:
+        return None
+    target = Path(data_path)
+    target_posix = target.as_posix()
+    target_name = target.name
+    manifest_name = Path(manifest_file).name
+
+    # Exact/relative match (normal case: repo data/sincestart.parquet).
+    if target_posix == manifest_file or target_posix.endswith("/" + manifest_file):
+        return manifest
+    try:
+        if target.resolve().relative_to(ROOT).as_posix() == manifest_file:
+            return manifest
+    except Exception:
+        pass
+
+    return None
+
+
+def dataset_signature(data_path: str, manifest: Optional[Dict[str, Any]]) -> str:
+    """Change key for the cached loader. Includes manifest checksum when applicable."""
+    p = Path(data_path)
+    if not p.exists():
+        return f"missing:{data_path}"
+    stat = p.stat()
+    applicable = _manifest_for_data_path(manifest, data_path)
+    manifest_sha = str((applicable or {}).get("sha256", ""))
+    manifest_version = str((applicable or {}).get("version", ""))
+    return "|".join(
+        [
+            str(p),
+            str(stat.st_size),
+            str(stat.st_mtime_ns),
+            manifest_sha,
+            manifest_version,
+        ]
+    )
+
+
+def verify_dataset_against_manifest(
+    data_path: str, manifest: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Return status details; raises on checksum mismatch when manifest applies."""
+    p = Path(data_path)
+    applicable = _manifest_for_data_path(manifest, data_path)
+    actual_sha = _sha256_file(p) if p.exists() else None
+    status: Dict[str, Any] = {
+        "manifest_present": manifest is not None,
+        "manifest_applies": applicable is not None,
+        "actual_sha256": actual_sha,
+        "expected_sha256": (applicable or {}).get("sha256"),
+        "version": (applicable or {}).get("version"),
+        "latest_candle": (applicable or {}).get("latest_candle")
+        or (applicable or {}).get("latest_completed_candle"),
+        "rows_manifest": (applicable or {}).get("rows"),
+        "updated_at": (applicable or {}).get("updated_at"),
+        "checksum_ok": None,
+    }
+    if applicable is not None:
+        expected = str(applicable.get("sha256") or "")
+        if not expected:
+            raise ValueError("Dataset manifest is missing sha256.")
+        status["checksum_ok"] = actual_sha == expected
+        if actual_sha != expected:
+            raise ValueError(
+                "Dataset checksum mismatch: manifest does not match the Parquet file on disk. "
+                f"Expected {expected}, got {actual_sha}. Refusing to load stale/corrupt data."
+            )
+    return status
+
+
 @st.cache_data(show_spinner="Loading data...")
 def load_dataset(
-    data_path: str, upload_bytes: Optional[bytes], upload_name: str
+    data_path: str,
+    upload_bytes: Optional[bytes],
+    upload_name: str,
+    dataset_signature: str = "",
 ) -> Optional[pd.DataFrame]:
     """Return the active OHLCV frame, preferring an upload over the configured path.
 
-    Uploads go through :func:`load_ohlcv_bytes`, which shares the on-disk validation
-    pipeline, so an uploaded file is held to exactly the same column, timezone, and
-    integrity rules as a file on disk.
+    ``dataset_signature`` is computed outside this cache (manifest SHA + file stat) so a
+    GitHub Actions data refresh invalidates the cached frame without a manual cache clear.
     """
     cfg = get_config()
     if upload_bytes:
@@ -251,7 +354,17 @@ def load_dataset(
     p = Path(data_path)
     if not p.exists():
         return None
+    manifest = read_dataset_manifest()
+    verify_dataset_against_manifest(str(p), manifest)
     frame, _ = load_ohlcv(str(p), cfg)
+    if frame is None or frame.empty:
+        raise ValueError(f"Loaded dataset is empty: {p}")
+    if not isinstance(frame.index, pd.DatetimeIndex):
+        raise ValueError("Loaded dataset index must be a DatetimeIndex.")
+    if not frame.index.is_monotonic_increasing:
+        raise ValueError("Loaded dataset timestamps must be chronologically ordered.")
+    if frame.index.has_duplicates:
+        raise ValueError("Loaded dataset contains duplicate timestamps.")
     return frame
 
 
@@ -263,6 +376,51 @@ def validate_upload(upload_bytes: bytes, upload_name: str) -> Optional[str]:
     except Exception as exc:
         return f"{type(exc).__name__}: {exc}"
     return None
+
+
+def _dataset_status_context(data_path: str, data: Optional[pd.DataFrame]) -> Dict[str, Any]:
+    manifest = read_dataset_manifest()
+    applicable = _manifest_for_data_path(manifest, data_path)
+    actual_sha = _sha256_file(Path(data_path)) if Path(data_path).exists() else None
+    expected = str((applicable or {}).get("sha256") or "")
+    checksum_ok = (actual_sha == expected) if (applicable and expected and actual_sha) else None
+    latest_loaded = None
+    if data is not None and not data.empty:
+        latest_loaded = pd.Timestamp(data.index[-1])
+        if latest_loaded.tzinfo is None:
+            latest_loaded = latest_loaded.tz_localize("UTC")
+        else:
+            latest_loaded = latest_loaded.tz_convert("UTC")
+    latest_manifest = (applicable or {}).get("latest_candle") or (applicable or {}).get("latest_completed_candle")
+    return {
+        "dataset": (applicable or {}).get("dataset", "BTCUSDT"),
+        "timeframe": (applicable or {}).get("timeframe", "15m"),
+        "latest_candle": str(latest_loaded) if latest_loaded is not None else latest_manifest,
+        "updated_at": (applicable or {}).get("updated_at"),
+        "rows": int(len(data)) if data is not None else (applicable or {}).get("rows"),
+        "version": (applicable or {}).get("version"),
+        "checksum_ok": checksum_ok,
+        "checksum_status": (
+            "verified" if checksum_ok is True else "mismatch" if checksum_ok is False else "not verified"
+        ),
+        "manifest_present": manifest is not None,
+        "manifest_applies": applicable is not None,
+        "signature": dataset_signature(data_path, manifest),
+    }
+
+
+@st.fragment(run_every=timedelta(minutes=5))
+def _auto_refresh_dataset_status() -> None:
+    """Lightweight check: rerun only when the manifest/file signature changes."""
+    manifest = read_dataset_manifest()
+    manifest_sig = json.dumps(manifest, sort_keys=True, default=str) if manifest else "no-manifest"
+    last = st.session_state.get("_dataset_manifest_signature")
+    if last is None:
+        st.session_state["_dataset_manifest_signature"] = manifest_sig
+        return
+    if manifest_sig != last:
+        st.session_state["_dataset_manifest_signature"] = manifest_sig
+        st.rerun()
 
 
 def data_tail(ctx: Dict[str, Any], n: int = 0) -> Optional[pd.DataFrame]:
@@ -468,9 +626,12 @@ def sidebar(user: Optional[User] = None) -> Dict[str, Any]:
             st.session_state.pop("active_data_override", None)
             st.rerun()
 
+    manifest = read_dataset_manifest()
+    signature = dataset_signature(data_path, manifest)
+
     if override:
         try:
-            data = load_dataset(data_path, None, "")
+            data = load_dataset(data_path, None, "", signature)
             data_label = f"{Path(data_path).name} (amended)"
         except Exception as exc:
             st.sidebar.error(f"Could not read the amended file `{data_path}`: {exc}")
@@ -478,18 +639,19 @@ def sidebar(user: Optional[User] = None) -> Dict[str, Any]:
         blob = upload.getvalue()
         upload_error = validate_upload(blob, upload.name)
         if upload_error is None:
-            data = load_dataset(data_path, blob, upload.name)
+            data = load_dataset(data_path, blob, upload.name, "upload")
             data_label = f"{upload.name} (uploaded, {len(blob) / 1_048_576:.1f} MB)"
         else:
             st.sidebar.error(f"Upload rejected - {upload_error}")
 
     if data is None and not override:
         try:
-            data = load_dataset(data_path, None, "")
+            data = load_dataset(data_path, None, "", signature)
             data_label = f"{data_path} (path)"
         except Exception as exc:
             st.sidebar.error(f"Could not read `{data_path}`: {exc}")
 
+    status = _dataset_status_context(data_path, data)
     if data is not None and not data.empty:
         st.sidebar.caption(
             f"**Active data:** {data_label}\n\n"
@@ -498,6 +660,17 @@ def sidebar(user: Optional[User] = None) -> Dict[str, Any]:
         )
         if upload is None:
             st.sidebar.caption("Upload a file above to analyse different data.")
+
+    with st.sidebar.expander("Dataset status", expanded=False):
+        st.caption(f"Dataset: {status.get('dataset', 'BTCUSDT')}")
+        st.caption(f"Timeframe: {status.get('timeframe', '15m')}")
+        st.caption(f"Latest completed candle: {status.get('latest_candle') or 'unknown'}")
+        st.caption(f"Last dataset update (UTC): {status.get('updated_at') or 'unknown'}")
+        st.caption(f"Total rows: {status.get('rows') if status.get('rows') is not None else 'unknown'}")
+        st.caption(f"Dataset version: {status.get('version') or 'unversioned'}")
+        st.caption(f"Checksum verification: {status.get('checksum_status')}")
+        if status.get("manifest_present") and not status.get("manifest_applies"):
+            st.caption("Manifest present but does not target the active data path.")
 
     return {
         "cfg": cfg,
@@ -6512,7 +6685,8 @@ def _overlaps(pred_path: str, data_path: str) -> bool:
     preds = read_csv(pred_path)
     if preds is None or preds.empty or "timestamp" not in preds.columns:
         return False
-    frame = load_dataset(data_path, None, "")
+    manifest = read_dataset_manifest()
+    frame = load_dataset(data_path, None, "", dataset_signature(data_path, manifest))
     if frame is None or frame.empty:
         return False
     try:
@@ -6541,7 +6715,8 @@ def audit_scores(
     preds = read_csv(pred_path)
     if preds is None or preds.empty:
         return None
-    ohlcv = load_dataset(data_path, None, "")
+    manifest = read_dataset_manifest()
+    ohlcv = load_dataset(data_path, None, "", dataset_signature(data_path, manifest))
     if ohlcv is None or ohlcv.empty:
         return None
 
@@ -6637,7 +6812,8 @@ def page_classifier_audit(ctx: Dict[str, Any]) -> None:
         "call more bars trending; the agreement figures below will move as you do."
     )
 
-    ohlcv = load_dataset(audit_data_path, None, "")
+    manifest = read_dataset_manifest()
+    ohlcv = load_dataset(audit_data_path, None, "", dataset_signature(audit_data_path, manifest))
     if ohlcv is None or ohlcv.empty:
         st.warning("No usable OHLCV data, so there is nothing to compare against.")
         return
@@ -12038,6 +12214,7 @@ def main() -> None:
 
     ctx = sidebar(user)
     st.title("QuantNet BTC/USDT Regime Detector")
+    _auto_refresh_dataset_status()
     # Global hover affordance: any text that Streamlit truncates with an ellipsis
     # gets a native tooltip carrying its full value, so hovering reveals the
     # whole string instead of "...".  Metric values are also allowed to wrap so

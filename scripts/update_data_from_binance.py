@@ -159,6 +159,13 @@ def main() -> None:
             f"({candidate_stats['rows']:,} rows, {len(candidate_stats['columns'])} columns, "
             f"magic bytes PAR1/PAR1, PyArrow readable)"
         )
+        if previous_rows > 0 and candidate_stats["rows"] < previous_rows:
+            raise DatasetValidationError(
+                f"Candidate dataset shrank unexpectedly ({candidate_stats['rows']:,} < {previous_rows:,}); "
+                "refusing to replace the previous valid dataset."
+            )
+        if candidate_stats["rows"] <= 0:
+            raise DatasetValidationError("Candidate dataset is empty.")
 
         if result.rows_written > 0:
             if target.exists():
@@ -188,14 +195,11 @@ def main() -> None:
         print(f"Missing candle/gap count: {gaps:,} ({gap_note})")
         print(f"SHA256 checksum: {checksum}")
 
-        expected = build_manifest(target, final_stats, symbol=symbol, timeframe=interval)
-        current = manifest_is_current(read_manifest(manifest_path), expected)
+        manifest = build_manifest(target, final_stats, symbol=symbol, timeframe=interval)
+        current = manifest_is_current(read_manifest(manifest_path), manifest)
         if promoted or not current:
-            write_manifest({**expected, "version": PENDING_VERSION}, manifest_path)
-            print(
-                f"Dataset manifest written to {MANIFEST_PATH} "
-                "(version to be filled from the resulting Git commit)."
-            )
+            write_manifest(manifest, manifest_path)
+            print(f"Dataset manifest written to {MANIFEST_PATH}.")
         else:
             print("Dataset manifest already current; nothing to write.")
         if not result.rows_written:

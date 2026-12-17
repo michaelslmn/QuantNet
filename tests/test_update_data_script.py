@@ -57,7 +57,7 @@ def _prepare(monkeypatch, tmp_path: Path):
     return module, data, manifest
 
 
-def test_updater_fetches_a_two_day_tail_from_futures(monkeypatch, capsys, tmp_path):
+def test_updater_fetches_a_two_day_tail_and_writes_manifest(monkeypatch, capsys, tmp_path):
     module, data, manifest = _prepare(monkeypatch, tmp_path)
 
     captured = {}
@@ -106,9 +106,11 @@ def test_updater_fetches_a_two_day_tail_from_futures(monkeypatch, capsys, tmp_pa
     assert record["dataset"] == "BTCUSDT"
     assert record["timeframe"] == "15m"
     assert record["latest_candle"] == "2026-12-16T10:45:00+00:00"
+    assert record["latest_completed_candle"] == "2026-12-16T10:45:00+00:00"
     assert record["columns"] == ["timestamp", "open", "high", "low", "close", "volume"]
-    assert record["version"] == module.PENDING_VERSION
     assert record["sha256"] == hashlib.sha256(data.read_bytes()).hexdigest()
+    assert record["version"].startswith("btcusdt-15m-")
+    assert "PENDING_COMMIT_SHA" not in record["version"]
 
 
 def test_invalid_candidate_preserves_last_known_good_dataset(monkeypatch, capsys, tmp_path):
@@ -180,7 +182,7 @@ def test_updater_rejects_a_proxy_template_without_a_placeholder(monkeypatch):
     assert "{url}" in str(exc.value)
 
 
-def test_finalize_sets_commit_sha_and_verifies_checksum(tmp_path, monkeypatch):
+def test_finalize_verifies_checksum(tmp_path, monkeypatch):
     data = tmp_path / "sincestart.parquet"
     _frame().to_parquet(data, index=False)
     manifest = tmp_path / "dataset_manifest.json"
@@ -191,7 +193,7 @@ def test_finalize_sets_commit_sha_and_verifies_checksum(tmp_path, monkeypatch):
                 "dataset": "BTCUSDT",
                 "timeframe": "15m",
                 "file": str(data),
-                "version": "PENDING_COMMIT_SHA",
+                "version": "btcusdt-15m-test",
                 "sha256": sha,
                 "updated_at": "2026-01-01T00:00:00+00:00",
                 "latest_candle": "2026-12-16T10:30:00+00:00",
@@ -203,11 +205,7 @@ def test_finalize_sets_commit_sha_and_verifies_checksum(tmp_path, monkeypatch):
 
     module = _load(FINALIZE, "finalize_dataset_manifest")
     monkeypatch.setattr(module, "read_manifest", lambda: json.loads(manifest.read_text()))
-    monkeypatch.setattr(module, "write_manifest", lambda payload: manifest.write_text(json.dumps(payload)))
-    monkeypatch.setattr(sys, "argv", ["finalize", "--version", "a" * 40])
-
     module.main()
-    assert json.loads(manifest.read_text())["version"] == "a" * 40
 
 
 def test_validation_rejects_duplicates_and_bad_ohlcv(tmp_path):
@@ -229,13 +227,14 @@ def test_validation_rejects_duplicates_and_bad_ohlcv(tmp_path):
     assert "duplicate timestamp" in str(exc.value)
 
 
-def test_manifest_is_current_checks_checksum_and_version(tmp_path):
+def test_manifest_is_current_requires_exact_match(tmp_path):
     module = _load(ROOT / "scripts" / "dataset_manifest.py", "dataset_manifest")
     data = tmp_path / "sincestart.parquet"
     _frame().to_parquet(data, index=False)
     stats = module.validate_dataset(data, "15m")
     expected = module.build_manifest(data, stats, symbol="BTCUSDT", timeframe="15m")
 
-    assert not module.manifest_is_current({**expected, "version": "PENDING_COMMIT_SHA"}, expected)
+    assert module.manifest_is_current(dict(expected), expected)
     assert not module.manifest_is_current({**expected, "sha256": "0" * 64}, expected)
-    assert module.manifest_is_current({**expected, "version": "b" * 40}, expected)
+    assert not module.manifest_is_current({**expected, "rows": expected["rows"] + 1}, expected)
+    assert not module.manifest_is_current({**expected, "version": "other"}, expected)

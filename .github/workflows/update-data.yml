@@ -48,18 +48,9 @@ jobs:
             exit 0
           fi
 
-          # First commit creates the dataset commit whose SHA the manifest will name.
+          python scripts/finalize_dataset_manifest.py | tee -a "$GITHUB_STEP_SUMMARY"
           git commit -m "chore: update BTCUSDT 15m futures data and dataset manifest"
-          DATA_COMMIT="$(git rev-parse HEAD)"
-          echo "Dataset commit SHA: $DATA_COMMIT"
-
-          # Fill the manifest version, then amend the SAME commit so both files stay
-          # together in one commit and the manifest names a real dataset commit.
-          python scripts/finalize_dataset_manifest.py --version "$DATA_COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
-          git add data/dataset_manifest.json
-          git commit --amend --no-edit
           FINAL_COMMIT="$(git rev-parse HEAD)"
           echo "Final commit SHA: $FINAL_COMMIT"
-
           git push
           echo "Final workflow status: SUCCESS (pushed $FINAL_COMMIT; Streamlit Cloud will sync)"

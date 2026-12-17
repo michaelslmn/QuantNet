@@ -160,13 +160,19 @@ def validate_dataset(path: Path, interval: str) -> Dict[str, Any]:
     }
 
 
+def dataset_version(*, symbol: str, timeframe: str, latest_candle: str, sha256: str) -> str:
+    """Deterministic, non-circular version derived from the actual dataset bytes."""
+    safe_candle = latest_candle.replace(":", "").replace("-", "").replace("+00:00", "Z")
+    return f"{symbol.lower()}-{timeframe}-{safe_candle}-{sha256[:12]}"
+
+
 def build_manifest(
     path: Path,
     stats: Dict[str, Any],
     *,
     symbol: str,
     timeframe: str,
-    version: str = PENDING_VERSION,
+    version: Optional[str] = None,
     updated_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build the manifest from the validated file on disk, not from assumptions."""
@@ -174,14 +180,23 @@ def build_manifest(
         file_label = path.resolve().relative_to(ROOT).as_posix()
     except ValueError:
         file_label = path.name
+    checksum = sha256_file(path)
+    latest_candle = str(stats["last"])
     return {
         "dataset": symbol,
         "timeframe": timeframe,
         "file": file_label,
-        "version": version,
-        "sha256": sha256_file(path),
+        "version": version
+        or dataset_version(
+            symbol=symbol,
+            timeframe=timeframe,
+            latest_candle=latest_candle,
+            sha256=checksum,
+        ),
+        "sha256": checksum,
         "updated_at": updated_at or datetime.now(timezone.utc).isoformat(),
-        "latest_candle": stats["last"],
+        "latest_candle": latest_candle,
+        "latest_completed_candle": latest_candle,
         "rows": int(stats["rows"]),
         "columns": list(stats["columns"]),
     }
@@ -213,11 +228,20 @@ def manifest_is_current(
     """True only when the manifest already describes the committed file accurately."""
     if not existing:
         return False
-    for key in ("dataset", "timeframe", "file", "sha256", "latest_candle", "rows", "columns"):
+    for key in (
+        "dataset",
+        "timeframe",
+        "file",
+        "sha256",
+        "latest_candle",
+        "latest_completed_candle",
+        "rows",
+        "columns",
+        "version",
+    ):
         if existing.get(key) != expected.get(key):
             return False
-    version = existing.get("version")
-    return isinstance(version, str) and bool(_COMMIT_SHA_RE.fullmatch(version.lower()))
+    return True
 
 
 def is_commit_sha(value: Any) -> bool:
