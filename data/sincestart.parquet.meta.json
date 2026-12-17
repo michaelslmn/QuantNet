@@ -1,10 +1,10 @@
 {
   "first": "2019-09-08T17:45:00+00:00",
   "interval": "15m",
-  "last": "2026-12-16T14:45:00+00:00",
+  "last": "2026-12-17T06:00:00+00:00",
   "market": "futures",
-  "rows": 254965,
+  "rows": 255026,
   "source": "https://fapi.binance.com/fapi/v1/klines",
   "symbol": "BTCUSDT",
-  "updated_utc": "2026-12-16T15:02:04.496921+00:00"
+  "updated_utc": "2026-12-17T06:15:42.900882+00:00"
 }
