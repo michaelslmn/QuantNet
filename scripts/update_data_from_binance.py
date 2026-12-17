@@ -22,6 +22,7 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import pyarrow.parquet as pq
 
@@ -74,6 +75,11 @@ def main() -> None:
         raise SystemExit(
             "BINANCE_PROXY_URL_TEMPLATE must contain {url} or {urlencoded}"
         )
+    if url_template:
+        relay_host = urlsplit(url_template.split("{", 1)[0]).netloc or "configured relay"
+        print(f"Proxy relay configured: {relay_host}")
+    else:
+        print("Proxy relay configured: no")
 
     client = BinanceKlinesClient(
         symbol=symbol,
