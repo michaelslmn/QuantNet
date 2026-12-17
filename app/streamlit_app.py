@@ -6037,6 +6037,365 @@ def page_model(ctx: Dict[str, Any]) -> None:
 
 
 
+
+
+def _liq_load_latest_derived(settings):
+    root = settings.derived_dir()
+    files = sorted(root.rglob("*.parquet"))
+    if not files:
+        return None
+    # read last few files
+    frames = []
+    for p in files[-50:]:
+        try:
+            frames.append(pd.read_parquet(p))
+        except Exception:
+            continue
+    if not frames:
+        return None
+    df = pd.concat(frames, ignore_index=True)
+    if df.empty or "feature_time" not in df.columns:
+        return None
+    df["feature_time"] = pd.to_datetime(df["feature_time"], utc=True, errors="coerce")
+    df = df.dropna(subset=["feature_time"]).sort_values("feature_time")
+    return df
+
+
+def page_liquidity_intelligence(ctx: Dict[str, Any]) -> None:
+    """Market liquidity / order-flow intelligence (real collected Binance data only)."""
+    from src.liquidity_intelligence.config import settings_from_config as liq_settings_from_config
+    from src.liquidity_intelligence.api import latest_liquidity_snapshot
+    from src.liquidity_intelligence.collector import BinanceFuturesMarketClient, collect_snapshot_once
+    from src.liquidity_intelligence.orderbook import LocalOrderBook
+    from src.liquidity_intelligence.score import compute_liquidity_score, score_contributions
+    from src.liquidity_intelligence.ledger import load_table as load_liq_table, FORECAST_COLS as LIQ_FCOLS, OUTCOME_COLS as LIQ_OCOLS, join_forecasts_outcomes as join_liq
+    from src.liquidity_intelligence.walk_forward import run_walk_forward as run_liq_walk_forward, build_training_frame
+    from src.liquidity_intelligence.storage import read_json
+
+    st.header("Market Liquidity & Order Flow Intelligence")
+    st.caption(
+        "Forecasts and execution estimates are based on real Binance USD-M BTCUSDT market data collected by this module. "
+        "No historical order-book data is fabricated from OHLCV candles."
+    )
+
+    settings = liq_settings_from_config()
+    snap = latest_liquidity_snapshot()
+    coverage = read_json(settings.coverage_path(), default={}) or {}
+    datasets = (coverage.get("datasets") or {}) if isinstance(coverage, dict) else {}
+    derived_cov = datasets.get("derived_microstructure_features", {}) if isinstance(datasets, dict) else {}
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Derived rows collected", f"{int(derived_cov.get('rows', 0) or 0)}")
+    c2.metric("Ledger forecasts", f"{snap.n_forecasts}")
+    c3.metric("Matured outcomes", f"{snap.n_matured_outcomes}")
+    c4.metric("Latest forecast origin", snap.origin_timestamp or "?")
+
+    with st.expander("Data collection / status", expanded=not bool(derived_cov.get("rows", 0))):
+        st.write({
+            "exchange": settings.exchange,
+            "symbol": settings.symbol,
+            "storage_root": str(settings.storage_root()),
+            "collector_ws_streams": {
+                "depth": settings.collector.get("depth_stream"),
+                "trades": settings.collector.get("trade_stream"),
+                "mark": settings.collector.get("mark_stream"),
+                "liquidations": settings.collector.get("liquidation_stream"),
+            },
+            "coverage_generated_at": coverage.get("generated_at"),
+        })
+        if datasets:
+            cov_rows = []
+            for name, meta in datasets.items():
+                cov_rows.append({
+                    "dataset": name,
+                    "rows": meta.get("rows"),
+                    "first_timestamp": meta.get("first_timestamp"),
+                    "last_timestamp": meta.get("last_timestamp"),
+                    "path": meta.get("path"),
+                    "sha256(listing)": str(meta.get("sha256", ""))[:16] + "..." if meta.get("sha256") else None,
+                })
+            st.dataframe(pd.DataFrame(cov_rows), use_container_width=True, hide_index=True)
+        st.info(
+            "Historical order-book depth is only available from the time this collector runs. "
+            "If coverage is insufficient, the page will show monitoring where possible and mark forecasts as insufficient-data until enough real rows are collected."
+        )
+        if ctx.get("can_run_models") and not ctx.get("read_only_deployment"):
+            col_a, col_b = st.columns(2)
+            if col_a.button("Collect one real snapshot now (REST)", key="liq_collect_once"):
+                with st.spinner("Collecting real Binance USD-M snapshot/trades/liquidations..."):
+                    try:
+                        res = collect_snapshot_once(settings, BinanceFuturesMarketClient(settings))
+                        st.success("Collected real snapshot and derived features.")
+                        st.json(res)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Collection failed: {type(e).__name__}: {e}")
+            if col_b.button("Run walk-forward forecast update (real data only)", key="liq_run_wf"):
+                with st.spinner("Running walk-forward liquidity forecasts on collected real data..."):
+                    try:
+                        result = run_liq_walk_forward(settings=settings)
+                        st.success(f"Forecasts: {len(result.forecasts)} | outcomes: {len(result.outcomes)} | failures: {len(result.failures)}")
+                        if result.failures:
+                            st.warning("Some model/task runs failed (reported, not faked).")
+                            st.dataframe(pd.DataFrame(result.failures).tail(50), use_container_width=True, hide_index=True)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Walk-forward failed: {type(e).__name__}: {e}")
+        else:
+            st.caption("Collection/walk-forward controls require run-model permission and a writable local runtime.")
+
+    # Load latest derived real data
+    derived_df = _liq_load_latest_derived(settings)
+    if derived_df is None or derived_df.empty:
+        st.warning("No real derived liquidity/order-flow dataset found yet. Use the collector (or run `python scripts/collect_liquidity_data.py --mode once`) to collect actual Binance market data.")
+        st.stop()
+
+    derived_df = compute_liquidity_score(derived_df, settings.raw)
+    latest = derived_df.iloc[-1].to_dict()
+    latest_time = pd.Timestamp(latest.get("feature_time"))
+
+    # SECTION A - OVERVIEW
+    st.subheader("SECTION A ? MARKET LIQUIDITY OVERVIEW")
+    st.caption("LIVE OBSERVATION (latest collected derived row) unless explicitly marked as forecast.")
+    age_s = (pd.Timestamp.now(tz="UTC") - latest_time).total_seconds() if pd.notna(latest_time) else None
+    stale_after = float(settings.collector.get("stale_after_s", 30))
+    is_stale = age_s is None or age_s > max(stale_after, 5 * int(settings.collector.get("feature_interval_s", 60)))
+    health = "STALE" if is_stale else "OK"
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Current liquidity score", f"{float(latest.get('liquidity_score')):.2f}" if pd.notna(latest.get('liquidity_score')) else "N/A")
+    m2.metric("Current liquidity regime", str(latest.get("liquidity_regime") or "UNKNOWN"))
+    m3.metric("Current bid-ask spread (bps)", f"{float(latest.get('spread_bps')):.4f}" if pd.notna(latest.get('spread_bps')) else "N/A")
+    m4.metric("Data collection health", health)
+    n1, n2, n3, n4 = st.columns(4)
+    n1.metric("Total bid depth (qty)", f"{float(latest.get('bid_depth_qty')):,.2f}" if pd.notna(latest.get('bid_depth_qty')) else "N/A")
+    n2.metric("Total ask depth (qty)", f"{float(latest.get('ask_depth_qty')):,.2f}" if pd.notna(latest.get('ask_depth_qty')) else "N/A")
+    n3.metric("Order-book imbalance (top20)", f"{float(latest.get('imbalance_top20')):+.4f}" if pd.notna(latest.get('imbalance_top20')) else "N/A")
+    n4.metric("Net aggressive flow (notional)", f"{float(latest.get('net_taker_notional')):+,.0f}" if pd.notna(latest.get('net_taker_notional')) else "N/A")
+    st.caption(f"Latest observed feature_time (UTC): {latest_time} | age: {age_s:.0f}s" if age_s is not None else f"Latest observed feature_time: {latest_time}")
+
+    with st.expander("Liquidity score contributions (transparent)", expanded=False):
+        contrib = pd.DataFrame(score_contributions(pd.Series(latest), settings.raw))
+        st.dataframe(contrib, use_container_width=True, hide_index=True)
+
+    # Load forecasts/outcomes
+    forecasts = load_liq_table(settings.ledger_path(), LIQ_FCOLS)
+    outcomes = load_liq_table(settings.outcomes_path(), LIQ_OCOLS)
+    joined = join_liq(forecasts, outcomes) if not forecasts.empty else pd.DataFrame()
+
+    def _latest_task_preds(task: str) -> pd.DataFrame:
+        if forecasts.empty:
+            return pd.DataFrame()
+        f = forecasts[forecasts["task"].astype(str) == task].copy()
+        if f.empty:
+            return pd.DataFrame()
+        f["timestamp"] = pd.to_datetime(f["timestamp"], utc=True, errors="coerce")
+        latest_ts = f["timestamp"].max()
+        f = f[f["timestamp"] == latest_ts].copy()
+        return f
+
+    # SECTION B - LIQUIDITY FORECAST
+    st.subheader("SECTION B ? LIQUIDITY FORECAST")
+    if forecasts.empty:
+        st.info("No model forecasts available yet. Collect enough real data, then run walk-forward forecast update.")
+    else:
+        liq_score = _latest_task_preds("liquidity_score")
+        liq_reg = _latest_task_preds("liquidity_regime")
+        depth = _latest_task_preds("order_book_depth")
+        depletion = _latest_task_preds("liquidity_depletion")
+        rows = []
+        for h in settings.horizon_labels:
+            row = {"horizon": h}
+            s = liq_score[liq_score["horizon_label"].astype(str) == h]
+            r = liq_reg[liq_reg["horizon_label"].astype(str) == h]
+            d = depth[depth["horizon_label"].astype(str) == h]
+            p = depletion[depletion["horizon_label"].astype(str) == h]
+            if not s.empty:
+                # prefer baseline/rolling/ridge/lightgbm/random_forest in order
+                s2 = s.sort_values("model")
+                row["predicted_liquidity_score"] = pd.to_numeric(s2["pred_value"], errors="coerce").dropna().iloc[-1] if pd.to_numeric(s2["pred_value"], errors="coerce").notna().any() else None
+            if not r.empty:
+                r2 = r.sort_values("model")
+                row["predicted_liquidity_regime"] = str(r2["pred_label"].dropna().iloc[-1]) if r2["pred_label"].notna().any() else None
+            if not d.empty:
+                d2 = d.sort_values("model")
+                row["predicted_total_depth_qty"] = pd.to_numeric(d2["pred_value"], errors="coerce").dropna().iloc[-1] if pd.to_numeric(d2["pred_value"], errors="coerce").notna().any() else None
+            if not p.empty:
+                p2 = p.sort_values("model")
+                row["liquidity_deterioration_probability"] = pd.to_numeric(p2["pred_proba"], errors="coerce").dropna().iloc[-1] if pd.to_numeric(p2["pred_proba"], errors="coerce").notna().any() else None
+            rows.append(row)
+        bdf = pd.DataFrame(rows)
+        st.dataframe(bdf, use_container_width=True, hide_index=True)
+        st.caption("MODEL FORECAST values shown above; current observed values are in Section A.")
+
+    # SECTION C - ORDER FLOW FORECAST
+    st.subheader("SECTION C ? ORDER FLOW FORECAST")
+    if forecasts.empty:
+        st.info("No order-flow forecasts available yet.")
+    else:
+        def _metric_rows(task, col_name):
+            t = _latest_task_preds(task)
+            rows=[]
+            for h in settings.horizon_labels:
+                x=t[t["horizon_label"].astype(str)==h]
+                v=None
+                if not x.empty:
+                    vv=pd.to_numeric(x["pred_value"], errors="coerce") if "pred_value" in x.columns else pd.Series(dtype=float)
+                    if vv.notna().any(): v=float(vv.dropna().iloc[-1])
+                rows.append({"horizon":h,col_name:v})
+            return pd.DataFrame(rows)
+        buy = _metric_rows("buy_side_pressure", "predicted_buy_pressure")
+        sell = _metric_rows("sell_side_pressure", "predicted_sell_pressure")
+        imb = _metric_rows("order_book_imbalance", "predicted_order_book_imbalance")
+        # net taker approximated by buy-sell pressure * recent notional scale? better show imbalance and pressure
+        cdf = buy.merge(sell, on="horizon", how="outer").merge(imb, on="horizon", how="outer")
+        st.dataframe(cdf, use_container_width=True, hide_index=True)
+        lta = _latest_task_preds("large_order_activity")
+        if not lta.empty:
+            st.markdown("**Predicted large aggressive trade intensity (count in horizon window)**")
+            st.dataframe(lta[["horizon_label","model","pred_value"]].rename(columns={"horizon_label":"horizon","pred_value":"predicted_large_trade_count"}), use_container_width=True, hide_index=True)
+
+    # SECTION D - SPREAD AND DEPTH
+    st.subheader("SECTION D ? SPREAD AND ORDER-BOOK DEPTH")
+    d1,d2,d3,d4 = st.columns(4)
+    d1.metric("Current spread (bps)", f"{float(latest.get('spread_bps')):.4f}" if pd.notna(latest.get('spread_bps')) else "N/A")
+    d2.metric("Bid depth (qty)", f"{float(latest.get('bid_depth_qty')):,.2f}" if pd.notna(latest.get('bid_depth_qty')) else "N/A")
+    d3.metric("Ask depth (qty)", f"{float(latest.get('ask_depth_qty')):,.2f}" if pd.notna(latest.get('ask_depth_qty')) else "N/A")
+    d4.metric("Depth imbalance", f"{float(latest.get('depth_imbalance')):+.4f}" if pd.notna(latest.get('depth_imbalance')) else "N/A")
+    if not forecasts.empty:
+        spread_fc = _latest_task_preds("bid_ask_spread_bps")
+        if not spread_fc.empty:
+            st.markdown("**Forecast spread (bps)**")
+            show = spread_fc[["horizon_label","model","pred_value"]].copy()
+            cur_sp = float(latest.get("spread_bps")) if pd.notna(latest.get("spread_bps")) else np.nan
+            if pd.notna(cur_sp):
+                show["expected_expansion_contraction_bps"] = pd.to_numeric(show["pred_value"], errors="coerce") - cur_sp
+            st.dataframe(show.rename(columns={"horizon_label":"horizon","pred_value":"predicted_spread_bps"}), use_container_width=True, hide_index=True)
+    depth_cols = [c for c in ["bid_depth_1bps_qty","ask_depth_1bps_qty","bid_depth_5bps_qty","ask_depth_5bps_qty","bid_depth_10bps_qty","ask_depth_10bps_qty","bid_depth_25bps_qty","ask_depth_25bps_qty"] if c in derived_df.columns]
+    if depth_cols:
+        st.markdown("**Depth by distance from mid (latest observation)**")
+        dd = []
+        for bps in [1,5,10,25]:
+            dd.append({"bps":bps, "bid_qty": latest.get(f"bid_depth_{bps}bps_qty"), "ask_qty": latest.get(f"ask_depth_{bps}bps_qty"), "total_qty": latest.get(f"total_depth_{bps}bps_qty")})
+        st.dataframe(pd.DataFrame(dd), use_container_width=True, hide_index=True)
+
+    # SECTION E - EXECUTION INTELLIGENCE
+    st.subheader("SECTION E ? EXECUTION INTELLIGENCE")
+    st.caption("ESTIMATED EXECUTION RESULT from latest synchronized order-book snapshot when available. Uses actual visible depth; no extrapolation beyond visible depth without marking it.")
+    exec_col1, exec_col2 = st.columns(2)
+    side = exec_col1.selectbox("Side", ["buy","sell"], key="liq_exec_side")
+    amount = exec_col2.number_input("Order size (USDT)", min_value=100.0, value=100000.0, step=1000.0, key="liq_exec_amount")
+    # use latest stored snapshot for execution estimate
+    snap_files = sorted(settings.snapshots_dir().rglob("*.parquet"))
+    book_est = None
+    if snap_files:
+        try:
+            srow = pd.read_parquet(snap_files[-1]).iloc[-1].to_dict()
+            bids = json.loads(srow.get("bids_json") or "[]")
+            asks = json.loads(srow.get("asks_json") or "[]")
+            book = LocalOrderBook(settings.symbol)
+            book.load_snapshot({"lastUpdateId": int(srow.get("last_update_id") or 0), "bids": bids, "asks": asks}, event_time=str(srow.get("event_time")))
+            book_est = book.estimate_market_order(side, float(amount))
+            st.markdown("**Instantaneous order-book sweep estimate (actual visible depth)**")
+            st.json(book_est)
+            if not book_est.get("fully_filled"):
+                st.warning("Requested size exceeds visible stored depth. Result is partial and marked extrapolated/not fully filled; do not treat as complete execution.")
+        except Exception as e:
+            st.warning(f"Could not compute execution estimate from latest snapshot: {e}")
+    else:
+        st.info("No real order-book snapshot stored yet. Collect a snapshot first.")
+
+    # table for standard sizes
+    if snap_files:
+        try:
+            rows=[]
+            for sz in [10000,50000,100000,250000,500000,1000000]:
+                for sd in ["buy","sell"]:
+                    est = book.estimate_market_order(sd, float(sz))
+                    rows.append({
+                        "side":sd,"size_usdt":sz,
+                        "estimated_vwap":est.get("vwap_price"),
+                        "expected_slippage_bps":est.get("expected_slippage_bps"),
+                        "expected_market_impact_bps":est.get("expected_market_impact_bps"),
+                        "filled_notional":est.get("filled_notional_usdt"),
+                        "fully_filled":est.get("fully_filled"),
+                        "extrapolated":est.get("extrapolated"),
+                    })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        except Exception:
+            pass
+
+    # SECTION F - LIQUIDITY DEPLETION RISK
+    st.subheader("SECTION F ? LIQUIDITY DEPLETION RISK")
+    if forecasts.empty:
+        st.info("No depletion forecasts available yet.")
+    else:
+        dep = _latest_task_preds("liquidity_depletion")
+        if dep.empty:
+            st.info("No depletion probability forecasts available yet.")
+        else:
+            show = dep[["horizon_label","model","pred_proba","pred_label"]].copy().rename(columns={"horizon_label":"horizon","pred_proba":"depletion_probability"})
+            st.dataframe(show, use_container_width=True, hide_index=True)
+            # simple risk class by max prob
+            probs = pd.to_numeric(dep["pred_proba"], errors="coerce").dropna()
+            maxp = float(probs.max()) if not probs.empty else None
+            risk = "UNKNOWN"
+            if maxp is not None:
+                risk = "HIGH" if maxp >= 0.7 else "MEDIUM" if maxp >= 0.4 else "LOW"
+            st.metric("Depletion risk classification (max horizon/model prob)", risk)
+    st.caption(f"Current depth deterioration proxy (300s): {latest.get('deterioration_300s')} | spread expansion rate (300s): {latest.get('spread_expansion_rate_300s')}")
+
+    # SECTION G - LARGE ORDER ACTIVITY
+    st.subheader("SECTION G ? LARGE ORDER ACTIVITY")
+    g1,g2,g3,g4 = st.columns(4)
+    g1.metric("Large trades (latest window)", f"{int(latest.get('large_trade_count') or 0)}")
+    g2.metric("Large buy count", f"{int(latest.get('large_buy_count') or 0)}")
+    g3.metric("Large sell count", f"{int(latest.get('large_sell_count') or 0)}")
+    g4.metric("Large trade qty", f"{float(latest.get('large_trade_qty') or 0.0):,.3f}")
+    st.caption("Large trades are identified by a rolling quantile threshold (configured; default 99th percentile of recent lookback).")
+
+    # SECTION H - LIQUIDATION CASCADE RISK
+    st.subheader("SECTION H ? LIQUIDATION CASCADE RISK")
+    if forecasts.empty:
+        st.info("No liquidation-cascade forecasts available yet.")
+    else:
+        cas = _latest_task_preds("liquidation_cascade")
+        if cas.empty:
+            st.info("No liquidation-cascade forecasts available yet.")
+        else:
+            show = cas[["horizon_label","model","pred_proba","pred_label"]].copy().rename(columns={"horizon_label":"horizon","pred_proba":"cascade_probability"})
+            st.dataframe(show, use_container_width=True, hide_index=True)
+            probs = pd.to_numeric(cas["pred_proba"], errors="coerce").dropna()
+            maxp = float(probs.max()) if not probs.empty else None
+            risk = "UNKNOWN"
+            if maxp is not None:
+                risk = "HIGH" if maxp >= 0.7 else "MEDIUM" if maxp >= 0.4 else "LOW"
+            st.metric("Cascade risk classification", risk)
+    st.caption("Observed liquidation events are real collected feed events; cascade probability is a model forecast and may be unavailable/uncertain with limited history.")
+
+    # SECTION I - MODEL PERFORMANCE / VALIDATION
+    st.subheader("SECTION I ? MODEL PERFORMANCE AND VALIDATION")
+    if joined.empty:
+        st.info("No matured forecast/outcome pairs yet. Run walk-forward after collecting enough real data.")
+    else:
+        from src.liquidity_intelligence.evaluation import score_frame, calibration_table
+        metrics = score_frame(joined)
+        if not metrics.empty:
+            st.markdown("**Model performance by target / horizon**")
+            st.dataframe(metrics, use_container_width=True, hide_index=True)
+        # calibration for probability targets
+        for task in ["liquidity_depletion","liquidation_cascade","spread_expansion","large_trade_event"]:
+            g = joined[(joined["task"].astype(str)==task) & (joined["actual_value"].notna())].copy()
+            if g.empty: continue
+            cal = calibration_table(g)
+            if not cal.empty:
+                st.markdown(f"**Calibration: {task}**")
+                st.dataframe(cal, use_container_width=True, hide_index=True)
+        st.markdown("**Actual vs predicted (recent matured rows)**")
+        recent = joined[joined["actual_value"].notna()].copy().tail(200)
+        cols = [c for c in ["timestamp","task","horizon_label","model","pred_value","actual_value","pred_proba","actual_label","error","abs_error"] if c in recent.columns]
+        st.dataframe(recent[cols].tail(200), use_container_width=True, hide_index=True)
+
+    st.caption("Limitations: real-time/real-history depth depends on collector uptime. No fabricated historical order book. Forecasts shown only when real collected features exist; some optional model families may be unavailable in this environment and are reported as unavailable/fallback.")
 def page_market_structure(ctx: Dict[str, Any]) -> None:
     """Causal market structure & price action intelligence (ledger-backed)."""
     from src.market_structure.api import latest_market_structure_snapshot
@@ -12329,6 +12688,7 @@ PAGES = {
     "Trend Intelligence": page_trend_intelligence,
     "Expected Return Forecast": page_expected_return,
     "Market Structure & Price Action Intelligence": page_market_structure,
+    "Market Liquidity & Order Flow Intelligence": page_liquidity_intelligence,
     "Download data": page_download,
     "Access control": page_access_control,
 }
@@ -12342,6 +12702,7 @@ PAGE_PERMISSIONS: Dict[str, str] = {
     "Volatility Forecast": "run_models",
     "Trend Intelligence": "run_models",
     "Expected Return Forecast": "run_models",
+    "Market Liquidity & Order Flow Intelligence": "run_models",
     "Download data": "download_data",
     "Access control": "manage_users",
 }

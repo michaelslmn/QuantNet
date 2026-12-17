@@ -1362,3 +1362,103 @@ market_structure:
   runtime:
     on_model_failure: continue
     auto_refresh_window_bars: 15000
+
+liquidity_intelligence:
+  enabled: true
+  symbol: BTCUSDT
+  exchange: binance_usd_m_futures
+  bar_minutes: 15
+  primary_horizon: 6h
+  horizons:
+    15m: 1
+    1h: 4
+    6h: 24
+
+  collector:
+    rest_base_url: https://fapi.binance.com
+    ws_base_url: wss://fstream.binance.com/stream
+    depth_stream: btcusdt@depth@100ms
+    trade_stream: btcusdt@aggTrade
+    mark_stream: btcusdt@markPrice@1s
+    liquidation_stream: btcusdt@forceOrder
+    snapshot_limit: 1000
+    snapshot_interval_s: 60
+    feature_interval_s: 60
+    open_interest_poll_s: 60
+    funding_poll_s: 300
+    reconnect_delay_s: 5
+    max_reconnect_delay_s: 60
+    stale_after_s: 30
+    max_book_levels: 200
+    depth_bps_levels: [1, 5, 10, 25]
+
+  features:
+    atr_period: 14
+    rolling_windows_s: [60, 300, 900, 3600]
+    large_trade_quantile: 0.99
+    large_trade_lookback: 500
+    impact_order_sizes_usdt: [10000, 50000, 100000, 250000, 500000, 1000000]
+
+  targets:
+    spread_expansion_bps_threshold: 1.0
+    liquidity_deterioration_pct: 0.20
+    depletion_prob_threshold: 0.5
+    cascade_liq_count_threshold: 5
+    cascade_notional_usdt_threshold: 1000000
+    large_trade_intensity_quantile: 0.95
+
+  score:
+    # Transparent weights; normalized to 0-100 using rolling empirical quantiles at inference time.
+    weights:
+      spread_bps: 0.25
+      total_depth: 0.20
+      imbalance_abs: 0.10
+      replenishment: 0.15
+      deterioration: 0.15
+      execution_cost_bps: 0.15
+    regime_thresholds:
+      high: 75
+      normal: 50
+      low: 25
+
+  models:
+    baseline: {enabled: true}
+    rolling: {enabled: true}
+    ridge: {enabled: true, alpha: 1.0}
+    random_forest: {enabled: true, n_estimators: 120, max_depth: 6, random_state: 42}
+    lightgbm: {enabled: true}
+    tcn: {enabled: false}
+    lstm: {enabled: false}
+    gru: {enabled: false}
+
+  walk_forward:
+    initial_train_rows: 2000
+    min_train_rows: 500
+    train_window: expanding
+    max_train_rows: null
+    forecast_every_rows: 15
+    refit_every_rows: 60
+    max_origins: 200
+    embargo_rows: null
+    calibration_fraction: 0.2
+
+  evaluation:
+    min_samples: 30
+
+  artifacts_dir: outputs/liquidity_intelligence
+  ledger_file: forecasts.parquet
+  outcomes_file: outcomes.parquet
+  experiments_subdir: experiments
+  runtime:
+    on_model_failure: continue
+    auto_refresh_window_rows: 5000
+
+  storage:
+    root: data/liquidity
+    snapshots_dir: snapshots
+    depth_updates_dir: depth_updates
+    trades_dir: trades
+    liquidations_dir: liquidations
+    derived_dir: derived
+    coverage_file: coverage.json
+    metadata_file: metadata.json
