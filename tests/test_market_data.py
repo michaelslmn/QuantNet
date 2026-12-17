@@ -102,11 +102,13 @@ class FakeSession:
         self.pages = pages or {}
         self.calls = []
         self.urls = []
+        self.request_headers = []
         self.error_sequence = list(error_sequence or [])
 
     def get(self, url, params=None, timeout=None, **kwargs):
         self.calls.append(dict(params or {}))
         self.urls.append(url)
+        self.request_headers.append(dict(kwargs.get("headers") or {}))
         if self.error_sequence:
             nxt = self.error_sequence.pop(0)
             if isinstance(nxt, Exception):
@@ -317,6 +319,7 @@ def test_proxy_template_sends_complete_encoded_target_url():
     assert len(frame) == 1
     assert session.calls[0] == {}, "query params must be embedded in the proxied URL"
     assert session.urls[0].startswith("https://proxy.test/raw?url=")
+    assert session.request_headers[0].get("Origin") == "http://localhost"
     decoded = unquote(session.urls[0].split("url=", 1)[1])
     assert decoded.startswith("https://fapi.binance.com/fapi/v1/klines?")
     assert "symbol=BTCUSDT" in decoded

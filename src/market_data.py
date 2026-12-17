@@ -327,6 +327,10 @@ class BinanceKlinesClient:
                 kwargs["params"] = request_params
             if self.proxies:
                 kwargs["proxies"] = self.proxies
+            if self.url_template != DEFAULT_URL_TEMPLATE:
+                # Browser-style relays (e.g. CORS proxies) expect an Origin header;
+                # it is sent to the relay, not to Binance.
+                kwargs["headers"] = {"Origin": "http://localhost"}
             try:
                 response = self.session.get(url, **kwargs)
                 self.requests_made += 1
