@@ -55,20 +55,48 @@ def test_manifest_generation_and_checksum_match(tmp_path):
     assert manifest["version"].startswith("btcusdt-15m-")
 
 
-def test_verify_dataset_rejects_checksum_mismatch(tmp_path, monkeypatch):
+
+
+def test_verify_dataset_rejects_corrupt_parquet_when_checksum_mismatch(tmp_path, monkeypatch):
+    import app.streamlit_app as app
+
+    parquet = tmp_path / "sincestart.parquet"
+    parquet.write_bytes(b"not a parquet")
+    manifest_path = tmp_path / "dataset_manifest.json"
+    manifest = {
+        "dataset": "BTCUSDT",
+        "timeframe": "15m",
+        "file": parquet.as_posix(),
+        "version": "v",
+        "sha256": "0" * 64,
+        "updated_at": "2026-12-16T15:00:00+00:00",
+        "latest_candle": "2026-12-16T10:30:00+00:00",
+        "latest_completed_candle": "2026-12-16T10:30:00+00:00",
+        "rows": 1,
+        "columns": ["timestamp", "open", "high", "low", "close", "volume"],
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(app, "DATASET_MANIFEST_PATH", manifest_path)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        app.verify_dataset_against_manifest(str(parquet), manifest)
+def test_verify_dataset_self_heals_stale_manifest_checksum(tmp_path, monkeypatch):
     import app.streamlit_app as app
 
     parquet = tmp_path / "sincestart.parquet"
     _frame().to_parquet(parquet, index=False)
     manifest_path = tmp_path / "dataset_manifest.json"
-    _write_manifest(manifest_path, parquet, 3, "2026-12-16T10:30:00+00:00")
-    manifest = json.loads(manifest_path.read_text())
-    manifest["sha256"] = "0" * 64
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest = _write_manifest(manifest_path, parquet, 3, "2026-12-16T10:30:00+00:00")
+    bad = dict(manifest)
+    bad["sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(bad), encoding="utf-8")
 
     monkeypatch.setattr(app, "DATASET_MANIFEST_PATH", manifest_path)
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        app.verify_dataset_against_manifest(str(parquet), manifest)
+    status = app.verify_dataset_against_manifest(str(parquet), bad)
+    assert status["checksum_ok"] is True
+    assert status["manifest_refreshed"] is True
+    refreshed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert refreshed["sha256"] == app._sha256_file(parquet)
+    assert refreshed["rows"] == 3
 
 
 def test_load_dataset_cache_invalidates_when_manifest_checksum_changes(tmp_path, monkeypatch):

@@ -348,6 +348,7 @@ def verify_dataset_against_manifest(
         "rows_manifest": (applicable or {}).get("rows"),
         "updated_at": (applicable or {}).get("updated_at"),
         "checksum_ok": None,
+        "manifest_refreshed": False,
     }
     if applicable is not None:
         expected = str(applicable.get("sha256") or "")
@@ -355,6 +356,35 @@ def verify_dataset_against_manifest(
             raise ValueError("Dataset manifest is missing sha256.")
         status["checksum_ok"] = actual_sha == expected
         if actual_sha != expected:
+            # Self-heal: if parquet is valid (e.g. local in-app download updated the file
+            # but manifest was not refreshed), regenerate manifest from actual bytes.
+            refreshed = None
+            try:
+                from scripts.dataset_manifest import build_manifest, validate_dataset, write_manifest
+
+                stats = validate_dataset(p, str(applicable.get("timeframe", "15m")))
+                refreshed = build_manifest(
+                    p,
+                    stats,
+                    symbol=str(applicable.get("dataset", "BTCUSDT")),
+                    timeframe=str(applicable.get("timeframe", "15m")),
+                )
+                write_manifest(refreshed, DATASET_MANIFEST_PATH)
+            except Exception:
+                refreshed = None
+            if refreshed and refreshed.get("sha256") == actual_sha:
+                status.update(
+                    {
+                        "checksum_ok": True,
+                        "manifest_refreshed": True,
+                        "expected_sha256": refreshed.get("sha256"),
+                        "version": refreshed.get("version"),
+                        "latest_candle": refreshed.get("latest_candle"),
+                        "rows_manifest": refreshed.get("rows"),
+                        "updated_at": refreshed.get("updated_at"),
+                    }
+                )
+                return status
             raise ValueError(
                 "Dataset checksum mismatch: manifest does not match the Parquet file on disk. "
                 f"Expected {expected}, got {actual_sha}. Refusing to load stale/corrupt data."
@@ -383,6 +413,8 @@ def load_dataset(
         return None
     manifest = read_dataset_manifest()
     verify_dataset_against_manifest(str(p), manifest)
+    # Re-read manifest in case verification refreshed it to match valid local bytes.
+    manifest = read_dataset_manifest() or manifest
     frame, _ = load_ohlcv(str(p), cfg)
     if frame is None or frame.empty:
         raise ValueError(f"Loaded dataset is empty: {p}")
