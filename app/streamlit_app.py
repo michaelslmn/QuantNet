@@ -12709,6 +12709,250 @@ def page_access_control(ctx: Dict[str, Any]) -> None:
     )
 
 
+def page_sentiment_intelligence(ctx: Dict[str, Any]) -> None:
+    """Market Sentiment & Behavioural Intelligence (real permitted sources only)."""
+    from src.sentiment_intelligence.config import settings_from_config as si_settings
+    from src.sentiment_intelligence.api import latest_sentiment_snapshot
+    from src.sentiment_intelligence.features import build_sentiment_features
+    from src.sentiment_intelligence.analysis import divergence_analysis, crowding_analysis, panic_euphoria_factors
+    from src.sentiment_intelligence.ledger import load_table as si_load, FORECAST_COLS as SI_FCOLS, OUTCOME_COLS as SI_OCOLS, join_forecasts_outcomes as si_join
+    from src.sentiment_intelligence.storage import load_parquet_dataset, read_json
+    from src.sentiment_intelligence.collectors import collect_all
+    from src.sentiment_intelligence.walk_forward import run_walk_forward as si_run_wf
+
+    st.header("Market Sentiment & Behavioural Intelligence")
+    st.caption("Real permitted news/social/Fear & Greed/derivatives data only. Forecasts are causal walk-forward outputs; unavailable sources remain unavailable and are never silently imputed as neutral.")
+
+    settings = si_settings()
+    snap = latest_sentiment_snapshot()
+    coverage = read_json(settings.coverage_path(), default={}) or {}
+    datasets = coverage.get("datasets", {}) if isinstance(coverage, dict) else {}
+    source_status = coverage.get("source_status", {}) if isinstance(coverage, dict) else {}
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Ledger forecasts", int(snap.n_forecasts))
+    c2.metric("Matured outcomes", int(snap.n_matured_outcomes))
+    c3.metric("Latest forecast", snap.latest_forecast_at or "none")
+    c4.metric("Data sources", len(source_status))
+
+    with st.expander("Data collection / source coverage", expanded=not bool(source_status)):
+        st.write({"symbol": settings.symbol, "horizons": settings.horizon_bars, "primary_horizon": settings.primary_horizon, "storage_root": str(settings.storage_root())})
+        cov_rows = []
+        for name, meta in (datasets or {}).items():
+            cov_rows.append({"dataset": name, "rows": meta.get("rows"), "first": meta.get("first_timestamp"), "last": meta.get("last_timestamp"), "path": meta.get("path")})
+        if cov_rows:
+            st.dataframe(pd.DataFrame(cov_rows), use_container_width=True, hide_index=True)
+        st.json(source_status or {"note": "No source status yet. Run collection."})
+        if ctx.get("can_run_models") and not ctx.get("read_only_deployment"):
+            if st.button("Collect news/social/Fear&Greed/derivatives now (permitted sources)", key="si_collect"):
+                with st.spinner("Collecting permitted public sentiment data..."):
+                    try:
+                        res = collect_all(settings)
+                        st.success("Collection attempt finished. Source-by-source status below.")
+                        st.json(res)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Collection failed: {type(e).__name__}: {e}")
+            if st.button("Run sentiment walk-forward forecast update", key="si_wf"):
+                with st.spinner("Running strictly chronological walk-forward..."):
+                    try:
+                        cfg = get_config()
+                        data_path = str(cfg.get("data.path", "data/sincestart.parquet"))
+                        manifest = read_dataset_manifest()
+                        sig = dataset_signature(data_path, manifest)
+                        bars = load_dataset(data_path, None, "", sig)
+                        if bars is None or bars.empty:
+                            st.error("Canonical BTCUSDT dataset unavailable; cannot run walk-forward without real OHLCV bars.")
+                        else:
+                            if not isinstance(bars.index, pd.DatetimeIndex):
+                                tcol = "timestamp" if "timestamp" in bars.columns else ("date" if "date" in bars.columns else None)
+                                if tcol:
+                                    bars = bars.set_index(pd.to_datetime(bars[tcol], utc=True, errors="coerce")).sort_index()
+                            result = si_run_wf(bars, settings=settings)
+                            st.session_state["si_last_wf"] = {"forecasts": len(result.forecasts), "outcomes": len(result.outcomes), "failures": result.failures[-20:]}
+                            if len(result.forecasts) == 0:
+                                min_rows = int(settings.walk_forward.get("min_train_rows", 200))
+                                init_rows = int(settings.walk_forward.get("initial_train_rows", 500))
+                                st.warning(f"Walk-forward produced 0 forecasts. Need >= {min_rows} real observations (default first origin ~{init_rows}); no synthetic history is created.")
+                            else:
+                                st.success(f"Forecasts: {len(result.forecasts)} | outcomes: {len(result.outcomes)} | failures: {len(result.failures)}")
+                            if result.failures:
+                                st.dataframe(pd.DataFrame(result.failures).tail(30), use_container_width=True, hide_index=True)
+                            if len(result.forecasts):
+                                st.rerun()
+                    except Exception as e:
+                        st.error(f"Walk-forward failed: {type(e).__name__}: {e}")
+        else:
+            st.caption("Collection/walk-forward require run-model permission and writable local runtime.")
+
+    last = st.session_state.get("si_last_wf")
+    if last:
+        st.caption(f"Last walk-forward: forecasts={last.get('forecasts',0)} outcomes={last.get('outcomes',0)} issues={len(last.get('failures',[]))}")
+
+    news = load_parquet_dataset(settings.news_dir(), columns=["published_at", "first_seen_at", "collection_at", "source", "title", "sentiment_score", "confidence", "dedupe_key"])
+    social = load_parquet_dataset(settings.social_dir(), columns=["published_at", "first_seen_at", "source", "text", "sentiment_score", "confidence"])
+    fng = load_parquet_dataset(settings.fear_greed_dir(), columns=["published_at", "first_seen_at", "value", "classification"])
+    deriv = load_parquet_dataset(settings.derivatives_dir(), columns=["event_time", "collection_at", "metric", "fundingRate", "openInterest", "longShortRatio", "buySellRatio"])
+
+    # Build live feature context from last canonical candle timestamp (causal guard).
+    cfg = get_config()
+    data_path = str(cfg.get("data.path", "data/sincestart.parquet"))
+    bars = load_dataset(data_path, None, "", dataset_signature(data_path, read_dataset_manifest()))
+    feat = pd.DataFrame()
+    latest_row = pd.Series(dtype=float)
+    if bars is not None and not bars.empty:
+        b = bars.copy()
+        if not isinstance(b.index, pd.DatetimeIndex):
+            tcol = "timestamp" if "timestamp" in b.columns else ("date" if "date" in b.columns else None)
+            if tcol:
+                b = b.set_index(pd.to_datetime(b[tcol], utc=True, errors="coerce")).sort_index()
+        feat = build_sentiment_features(b, settings)
+        if not feat.empty:
+            latest_row = feat.iloc[-1]
+
+    forecasts = si_load(settings.ledger_path(), SI_FCOLS)
+    outcomes = si_load(settings.outcomes_path(), SI_OCOLS)
+    joined = si_join(forecasts, outcomes) if not forecasts.empty else pd.DataFrame()
+
+    def _latest(task: str) -> pd.DataFrame:
+        if forecasts.empty:
+            return pd.DataFrame()
+        f = forecasts[forecasts["task"].astype(str) == task].copy()
+        if f.empty:
+            return f
+        f["timestamp"] = pd.to_datetime(f["timestamp"], utc=True, errors="coerce")
+        t = f["timestamp"].max()
+        return f[(f["timestamp"] == t) & (f["horizon_label"] == settings.primary_horizon)]
+
+    # SECTION A
+    st.subheader("SECTION A ? MARKET SENTIMENT OVERVIEW")
+    st.caption("LIVE OBSERVATION from collected data. Model forecasts are shown separately below.")
+    a1, a2, a3, a4 = st.columns(4)
+    a1.metric("Combined sentiment", f"{float(latest_row.get('combined_sentiment_score', np.nan)):+.3f}" if pd.notna(latest_row.get("combined_sentiment_score", np.nan)) else "N/A")
+    a2.metric("News sentiment", f"{float(latest_row.get('news_sentiment', np.nan)):+.3f}" if pd.notna(latest_row.get("news_sentiment", np.nan)) else "N/A")
+    a3.metric("Social sentiment", f"{float(latest_row.get('social_sentiment', np.nan)):+.3f}" if pd.notna(latest_row.get("social_sentiment", np.nan)) else "N/A")
+    a4.metric("Fear & Greed", f"{float(latest_row.get('fear_greed', np.nan)):.0f}" if pd.notna(latest_row.get("fear_greed", np.nan)) else "N/A")
+    st.write({"regime": str(latest_row.get("sentiment_regime", "unavailable")), "source_coverage": float(latest_row.get("source_coverage", np.nan)) if pd.notna(latest_row.get("source_coverage", np.nan)) else None, "fng_age_hours": float(latest_row.get("fear_greed_age_h", np.nan)) if pd.notna(latest_row.get("fear_greed_age_h", np.nan)) else None})
+    st.dataframe(pd.DataFrame([{ "source": k, "status": (v or {}).get("status"), "reason": (v or {}).get("reason") } for k, v in (source_status or {}).items()]), use_container_width=True, hide_index=True)
+
+    # SECTION B
+    st.subheader("SECTION B ? MARKET SENTIMENT FORECAST")
+    ms = _latest("market_sentiment")
+    if ms.empty:
+        st.info("No market-sentiment forecasts yet. Collect real data and run walk-forward.")
+    else:
+        show = ms[["horizon_label", "model", "prob_bullish", "prob_bearish", "pred_value", "confidence", "timestamp"]].copy()
+        st.dataframe(show, use_container_width=True, hide_index=True)
+        sel = st.selectbox("Forecast horizon", options=sorted(ms["horizon_label"].astype(str).unique()), key="si_b_horizon")
+        sub = ms[ms["horizon_label"].astype(str) == sel].iloc[-1]
+        st.metric("Direction", "bullish" if float(sub.get("pred_value", 0)) > 0 else "bearish" if float(sub.get("pred_value", 0)) < 0 else "neutral")
+
+    # SECTION C
+    st.subheader("SECTION C ? FEAR AND GREED FORECAST")
+    fg = _latest("fear_greed")
+    if fg.empty:
+        st.info("No Fear & Greed forecasts yet.")
+    else:
+        st.dataframe(fg[["horizon_label", "model", "pred_value", "timestamp"]], use_container_width=True, hide_index=True)
+        if not fng.empty:
+            chart = fng.copy()
+            chart["published_at"] = pd.to_datetime(chart["published_at"], utc=True, errors="coerce")
+            st.line_chart(chart.set_index("published_at")["value"].sort_index().tail(200))
+        ext = joined[(joined["task"].astype(str) == "fear_greed")] if not joined.empty else pd.DataFrame()
+        if not ext.empty and {"actual_value", "pred_value"}.issubset(ext.columns):
+            st.line_chart(pd.concat([pd.to_numeric(ext["actual_value"], errors="coerce").rename("actual"), pd.to_numeric(ext["pred_value"], errors="coerce").rename("predicted")], axis=1).tail(200))
+
+    # SECTION D
+    st.subheader("SECTION D ? NEWS INTELLIGENCE")
+    if news.empty:
+        st.info("No news observations collected yet.")
+    else:
+        n = news.copy()
+        n["published_at"] = pd.to_datetime(n["published_at"], utc=True, errors="coerce")
+        n = n.sort_values("published_at").tail(30)
+        st.dataframe(n[["published_at", "first_seen_at", "source", "title", "sentiment_score", "confidence", "dedupe_key"]], use_container_width=True, hide_index=True)
+        st.metric("Unique dedupe keys", int(n["dedupe_key"].nunique()))
+        st.metric("Negative intensity", f"{float(latest_row.get('news_negative_intensity', np.nan)):.3f}" if pd.notna(latest_row.get("news_negative_intensity", np.nan)) else "N/A")
+        st.metric("Positive intensity", f"{float(latest_row.get('news_positive_intensity', np.nan)):.3f}" if pd.notna(latest_row.get("news_positive_intensity", np.nan)) else "N/A")
+    nf = _latest("news_sentiment")
+    st.dataframe(nf[["horizon_label", "pred_value", "timestamp"]], use_container_width=True, hide_index=True) if not nf.empty else st.info("No news-sentiment forecast yet.")
+
+    # SECTION E
+    st.subheader("SECTION E ? SOCIAL SENTIMENT")
+    if social.empty:
+        st.info("No social observations collected yet. X remains unavailable without valid API credentials.")
+    else:
+        s = social.copy()
+        s["published_at"] = pd.to_datetime(s["published_at"], utc=True, errors="coerce")
+        st.dataframe(s.sort_values("published_at").tail(30)[["published_at", "source", "text", "sentiment_score", "confidence"]], use_container_width=True, hide_index=True)
+        st.metric("Bullish ratio", f"{float(latest_row.get('social_positive_ratio', np.nan)):.2f}" if pd.notna(latest_row.get("social_positive_ratio", np.nan)) else "N/A")
+        st.metric("Bearish ratio", f"{float(latest_row.get('social_negative_ratio', np.nan)):.2f}" if pd.notna(latest_row.get("social_negative_ratio", np.nan)) else "N/A")
+        st.metric("Disagreement", f"{float(latest_row.get('social_disagreement', np.nan)):.3f}" if pd.notna(latest_row.get("social_disagreement", np.nan)) else "N/A")
+    sf = _latest("social_sentiment")
+    st.dataframe(sf[["horizon_label", "pred_value", "timestamp"]], use_container_width=True, hide_index=True) if not sf.empty else st.info("No social-sentiment forecast yet.")
+
+    # SECTION F
+    st.subheader("SECTION F ? SENTIMENT DIVERGENCE")
+    div = divergence_analysis(latest_row)
+    st.json(div)
+    df = _latest("sentiment_divergence")
+    if df.empty:
+        st.info("No divergence forecasts yet.")
+    else:
+        st.dataframe(df[["horizon_label", "pred_value", "pred_proba", "confidence", "timestamp"]], use_container_width=True, hide_index=True)
+    if not joined.empty and "sentiment_divergence" in joined["task"].astype(str).values:
+        st.caption("Historical divergence outcomes are available from the ledger below; divergence is not treated as an automatic trading signal.")
+        st.dataframe(joined[joined["task"].astype(str) == "sentiment_divergence"].tail(100), use_container_width=True, hide_index=True)
+
+    # SECTION G
+    st.subheader("SECTION G ? CROWD POSITIONING")
+    cr = crowding_analysis(latest_row, settings)
+    st.json(cr)
+    cf = _latest("crowd_positioning")
+    if cf.empty:
+        st.info("No crowd-positioning forecasts yet.")
+    else:
+        st.dataframe(cf[["horizon_label", "pred_value", "pred_proba", "confidence", "timestamp"]], use_container_width=True, hide_index=True)
+
+    # SECTION H
+    st.subheader("SECTION H ? PANIC AND EUPHORIA FORECAST")
+    fac = panic_euphoria_factors(latest_row)
+    ph, eh = st.columns(2)
+    pf = _latest("panic_probability")
+    ef = _latest("euphoria_probability")
+    with ph:
+        st.markdown("**Panic probability**")
+        if pf.empty:
+            st.info("No panic forecast yet.")
+        else:
+            st.metric("Probability", f"{float(pf.iloc[-1].get('pred_proba', np.nan)):.2%}" if pd.notna(pf.iloc[-1].get("pred_proba", np.nan)) else "N/A")
+        st.json(fac["panic"])
+    with eh:
+        st.markdown("**Euphoria probability**")
+        if ef.empty:
+            st.info("No euphoria forecast yet.")
+        else:
+            st.metric("Probability", f"{float(ef.iloc[-1].get('pred_proba', np.nan)):.2%}" if pd.notna(ef.iloc[-1].get("pred_proba", np.nan)) else "N/A")
+        st.json(fac["euphoria"])
+
+    # SECTION I
+    st.subheader("SECTION I ? MODEL VALIDATION")
+    from src.sentiment_intelligence.walk_forward import SentimentResult
+    res = SentimentResult(settings, forecasts, outcomes, joined, pd.DataFrame(), [])
+    if res.joined.empty:
+        st.info("No matured out-of-sample results yet. Validation appears after forecasts mature.")
+    else:
+        if not forecasts.empty:
+            st.dataframe(joined.tail(200), use_container_width=True, hide_index=True)
+        hist = joined.copy()
+        if {"pred_value", "actual_value"}.issubset(hist.columns):
+            chart = pd.concat([pd.to_numeric(hist["actual_value"], errors="coerce").rename("actual"), pd.to_numeric(hist["pred_value"], errors="coerce").rename("predicted")], axis=1).dropna().tail(200)
+            if not chart.empty:
+                st.line_chart(chart)
+        st.caption("Calibration metrics are computed only from matured out-of-sample ledger rows; no in-sample results are presented.")
+    st.json({"coverage": coverage.get("datasets", {}), "source_status": source_status})
+
+
 PAGES = {
     "Current regime": page_current,
     "Timeline (at a time)": page_timeline,
@@ -12725,6 +12969,7 @@ PAGES = {
     "Expected Return Forecast": page_expected_return,
     "Market Structure & Price Action Intelligence": page_market_structure,
     "Market Liquidity & Order Flow Intelligence": page_liquidity_intelligence,
+    "Market Sentiment & Behavioural Intelligence": page_sentiment_intelligence,
     "Download data": page_download,
     "Access control": page_access_control,
 }
@@ -12739,6 +12984,7 @@ PAGE_PERMISSIONS: Dict[str, str] = {
     "Trend Intelligence": "run_models",
     "Expected Return Forecast": "run_models",
     "Market Liquidity & Order Flow Intelligence": "run_models",
+    "Market Sentiment & Behavioural Intelligence": "run_models",
     "Download data": "download_data",
     "Access control": "manage_users",
 }

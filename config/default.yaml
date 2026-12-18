@@ -1462,3 +1462,127 @@ liquidity_intelligence:
     derived_dir: derived
     coverage_file: coverage.json
     metadata_file: metadata.json
+
+sentiment_intelligence:
+  enabled: true
+  symbol: BTCUSDT
+  timeframe: 15m
+  bar_minutes: 15
+  primary_horizon: 6h
+  horizons:
+    15m: 1
+    1h: 4
+    6h: 24
+
+  # Data collection uses only permitted/public sources or credentials from
+  # environment variables/secrets. No synthetic historical sentiment is created.
+  collectors:
+    news:
+      enabled: true
+      sources:
+        cryptopanic:
+          enabled: false
+          base_url: https://cryptopanic.com/api/v1/posts/
+          auth_token_env: CRYPTOPANIC_API_TOKEN
+        coindesk_rss:
+          enabled: true
+          url: https://www.coindesk.com/arc/outboundfeeds/rss/
+        cointelegraph_rss:
+          enabled: true
+          url: https://cointelegraph.com/rss
+    social:
+      enabled: true
+      sources:
+        reddit:
+          enabled: true
+          mode: public_json
+          subs: [Bitcoin, CryptoCurrency, btc]
+          base_url: https://www.reddit.com
+        x:
+          enabled: false
+          bearer_token_env: X_BEARER_TOKEN
+          query: "bitcoin OR btc"
+    fear_greed:
+      enabled: true
+      base_url: https://api.alternative.me/fng/
+      limit: 0
+    derivatives:
+      enabled: true
+      rest_base_url: https://fapi.binance.com
+      proxy_url_template: ""
+      symbol: BTCUSDT
+    stale_after_s:
+      news: 3600
+      social: 1800
+      fear_greed: 43200
+      derivatives: 900
+
+  nlp:
+    news_model: ProsusAI/finbert
+    social_model: cardiffnlp/twitter-roberta-base-sentiment-latest
+    use_transformers: true
+    max_text_chars: 512
+    batch_size: 16
+
+  features:
+    lookback_hours: [1, 6, 24, 72]
+    dedupe_window_hours: 72
+    min_source_coverage: 0.0
+    freshness_half_life_hours: 6.0
+
+  targets:
+    panic_return_threshold: -0.01
+    panic_vol_zscore_threshold: 2.0
+    euphoria_return_threshold: 0.01
+    euphoria_funding_zscore_threshold: 1.5
+    extreme_fear_threshold: 25
+    extreme_greed_threshold: 75
+    crowded_funding_zscore: 1.5
+    crowded_oi_change_pct: 0.03
+
+  score:
+    weights:
+      news: 0.30
+      social: 0.20
+      fear_greed: 0.20
+      derivatives: 0.15
+      price_action: 0.15
+
+  models:
+    baseline: {enabled: true}
+    logistic: {enabled: true}
+    ridge: {enabled: true}
+    random_forest: {enabled: true}
+    lightgbm: {enabled: true}
+    lstm: {enabled: false}
+    gru: {enabled: false}
+
+  walk_forward:
+    initial_train_rows: 500
+    min_train_rows: 200
+    train_window: expanding
+    max_train_rows: null
+    forecast_every_rows: 4
+    refit_every_rows: 16
+    max_origins: 200
+    embargo_rows: null
+
+  evaluation:
+    min_samples: 30
+
+  artifacts_dir: outputs/sentiment_intelligence
+  ledger_file: forecasts.parquet
+  outcomes_file: outcomes.parquet
+  experiments_subdir: experiments
+  runtime:
+    on_model_failure: continue
+
+  storage:
+    root: data/sentiment
+    news_dir: news
+    social_dir: social
+    fear_greed_dir: fear_greed
+    derivatives_dir: derivatives
+    features_dir: features
+    metadata_file: metadata.json
+    coverage_file: coverage.json
