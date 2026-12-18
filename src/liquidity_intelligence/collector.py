@@ -211,6 +211,7 @@ def collect_snapshot_once(settings: LiquidityIntelligenceSettings, client: Optio
     row = _book_snapshot_row(book, event_time=event_time, receive_time=receive_time, snapshot_last_update_id=int(snap["lastUpdateId"]), source="rest_snapshot")
     day = pd.Timestamp(event_time)
     out = partition_path(settings.snapshots_dir(), day, "book_snapshot")
+    ensure_dir(out.parent)
     pd.DataFrame([row]).to_parquet(out, index=False)
 
     # also compute and store one derived feature row from snapshot + recent trades/liquidations
@@ -249,15 +250,20 @@ def collect_snapshot_once(settings: LiquidityIntelligenceSettings, client: Optio
     feat = build_feature_row(feature_time=utc_now(), symbol=settings.symbol, exchange=settings.exchange, book=book, trades=trades, liquidations=liqs, mark_price=mark_price, funding_rate=funding, open_interest=open_interest, prev=prev, settings=settings.raw)
     feat["feature_source"] = "rest_snapshot_poll"
     feat_out = partition_path(settings.derived_dir(), pd.Timestamp(feat["feature_time"]), "micro_features")
+    ensure_dir(feat_out.parent)
     pd.DataFrame([feat]).to_parquet(feat_out, index=False)
 
     # raw trades/liquidations storage (normalized)
     if trades:
         tdf = pd.DataFrame(trades)
-        tdf.to_parquet(partition_path(settings.trades_dir(), pd.Timestamp(trades[-1]["event_time"]), "agg_trades"), index=False)
+        out_t = partition_path(settings.trades_dir(), pd.Timestamp(trades[-1]["event_time"]), "agg_trades")
+        ensure_dir(out_t.parent)
+        tdf.to_parquet(out_t, index=False)
     if liqs:
         ldf = pd.DataFrame(liqs)
-        ldf.to_parquet(partition_path(settings.liquidations_dir(), pd.Timestamp(liqs[-1]["event_time"]), "liquidations"), index=False)
+        out_l = partition_path(settings.liquidations_dir(), pd.Timestamp(liqs[-1]["event_time"]), "liquidations")
+        ensure_dir(out_l.parent)
+        ldf.to_parquet(out_l, index=False)
 
     coverage = write_dataset_metadata(settings, extra={"last_collection": {"mode": "rest_snapshot_poll", "event_time": event_time, "receive_time": receive_time, "rows_written": {"snapshots": 1, "derived": 1, "trades": len(trades), "liquidations": len(liqs)}}})
     return {"snapshot_path": str(out), "feature_path": str(feat_out), "trades": len(trades), "liquidations": len(liqs), "coverage_generated_at": coverage.get("generated_at")}
@@ -310,7 +316,9 @@ class LiquidityCollector:
         et = utc_now_iso()
         self.book.load_snapshot(snap, event_time=et)
         row = _book_snapshot_row(self.book, event_time=et, receive_time=utc_now_iso(), snapshot_last_update_id=int(snap["lastUpdateId"]), source="rest_snapshot")
-        pd.DataFrame([row]).to_parquet(partition_path(self.settings.snapshots_dir(), utc_now(), "book_snapshot"), index=False)
+        out = partition_path(self.settings.snapshots_dir(), utc_now(), "book_snapshot")
+        ensure_dir(out.parent)
+        pd.DataFrame([row]).to_parquet(out, index=False)
         self.stats.snapshots += 1
         self._last_snapshot_ts = time.time()
 
@@ -326,7 +334,9 @@ class LiquidityCollector:
                 row = {k: evt.get(k) for k in ["event_time","transaction_time","receive_time","symbol","U","u","pu"]}
                 row["bids_json"] = json.dumps(evt.get("bids", [])[:100])
                 row["asks_json"] = json.dumps(evt.get("asks", [])[:100])
-                pd.DataFrame([row]).to_parquet(partition_path(self.settings.depth_updates_dir(), pd.Timestamp(evt["event_time"]), "depth_update"), index=False)
+                out = partition_path(self.settings.depth_updates_dir(), pd.Timestamp(evt["event_time"]), "depth_update")
+                ensure_dir(out.parent)
+                pd.DataFrame([row]).to_parquet(out, index=False)
         except OrderBookSyncError as e:
             self.stats.sequence_gaps = self.book.state.sequence_gap_count
             self._log_error(f"depth_sync_error:{e}")
@@ -342,7 +352,9 @@ class LiquidityCollector:
             if len(self._recent_trades) > 5000:
                 self._recent_trades = self._recent_trades[-2000:]
         self.stats.trades += 1
-        pd.DataFrame([t]).to_parquet(partition_path(self.settings.trades_dir(), pd.Timestamp(t["event_time"]), "agg_trade"), index=False)
+        out = partition_path(self.settings.trades_dir(), pd.Timestamp(t["event_time"]), "agg_trade")
+        ensure_dir(out.parent)
+        pd.DataFrame([t]).to_parquet(out, index=False)
 
     def _handle_mark(self, raw: Dict[str, Any]) -> None:
         p = raw.get("p") or raw.get("markPrice")
@@ -360,7 +372,9 @@ class LiquidityCollector:
             if len(self._recent_liqs) > 1000:
                 self._recent_liqs = self._recent_liqs[-500:]
         self.stats.liquidations += 1
-        pd.DataFrame([evt]).to_parquet(partition_path(self.settings.liquidations_dir(), pd.Timestamp(evt["event_time"]), "liquidation"), index=False)
+        out = partition_path(self.settings.liquidations_dir(), pd.Timestamp(evt["event_time"]), "liquidation")
+        ensure_dir(out.parent)
+        pd.DataFrame([evt]).to_parquet(out, index=False)
 
     def _maybe_emit_features(self) -> None:
         now = time.time()
@@ -385,7 +399,9 @@ class LiquidityCollector:
                 prev = None
         row = build_feature_row(feature_time=utc_now(), symbol=self.settings.symbol, exchange=self.settings.exchange, book=self.book, trades=trades, liquidations=liqs, mark_price=self._last_mark, funding_rate=self._last_funding, open_interest=self._last_oi, prev=prev, settings=self.settings.raw)
         row["feature_source"] = "ws_live"
-        pd.DataFrame([row]).to_parquet(partition_path(self.settings.derived_dir(), utc_now(), "micro_features"), index=False)
+        out = partition_path(self.settings.derived_dir(), utc_now(), "micro_features")
+        ensure_dir(out.parent)
+        pd.DataFrame([row]).to_parquet(out, index=False)
         self.stats.derived_rows += 1
         self._last_feature_ts = now
 
