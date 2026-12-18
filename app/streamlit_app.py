@@ -6143,13 +6143,33 @@ def page_liquidity_intelligence(ctx: Dict[str, Any]) -> None:
                 with st.spinner("Running walk-forward liquidity forecasts on collected real data..."):
                     try:
                         result = run_liq_walk_forward(settings=settings)
-                        st.success(f"Forecasts: {len(result.forecasts)} | outcomes: {len(result.outcomes)} | failures: {len(result.failures)}")
+                        st.session_state["liq_wf_last_result"] = {
+                            "forecasts": len(result.forecasts),
+                            "outcomes": len(result.outcomes),
+                            "failures": result.failures[-50:],
+                        }
+                        if len(result.forecasts) == 0 and not result.failures:
+                            st.warning(
+                                "Walk-forward finished but produced 0 forecasts. "
+                                "This usually means there is not enough real collected history yet "
+                                f"(need >= {int(settings.walk_forward.get('min_train_rows', 500))} derived rows; "
+                                f"defaults target ~{int(settings.walk_forward.get('initial_train_rows', 2000))} rows before the first origin). "
+                                "Keep the collector running (or collect more snapshots) and try again."
+                            )
+                        elif len(result.forecasts) == 0 and result.failures:
+                            st.error("Walk-forward produced 0 forecasts.")
+                        else:
+                            st.success(f"Forecasts: {len(result.forecasts)} | outcomes: {len(result.outcomes)} | failures: {len(result.failures)}")
                         if result.failures:
-                            st.warning("Some model/task runs failed (reported, not faked).")
+                            st.warning("Issues reported (not faked):")
                             st.dataframe(pd.DataFrame(result.failures).tail(50), use_container_width=True, hide_index=True)
-                        st.rerun()
+                        if len(result.forecasts) > 0 or len(result.outcomes) > 0:
+                            st.rerun()
                     except Exception as e:
                         st.error(f"Walk-forward failed: {type(e).__name__}: {e}")
+            last_wf = st.session_state.get("liq_wf_last_result")
+            if last_wf:
+                st.caption(f"Last walk-forward: forecasts={last_wf.get('forecasts', 0)} outcomes={last_wf.get('outcomes', 0)} failures={len(last_wf.get('failures', []))}")
         else:
             st.caption("Collection/walk-forward controls require run-model permission and a writable local runtime.")
 
@@ -6205,7 +6225,14 @@ def page_liquidity_intelligence(ctx: Dict[str, Any]) -> None:
     # SECTION B - LIQUIDITY FORECAST
     st.subheader("SECTION B ? LIQUIDITY FORECAST")
     if forecasts.empty:
-        st.info("No model forecasts available yet. Collect enough real data, then run walk-forward forecast update.")
+        n_feat = int(derived_cov.get("rows", 0) or len(derived_df))
+        min_rows = int(settings.walk_forward.get("min_train_rows", 500))
+        init_rows = int(settings.walk_forward.get("initial_train_rows", 2000))
+        st.info(
+            "No model forecasts available yet. Collect enough real data, then run walk-forward forecast update. "
+            f"Collected derived rows: {n_feat}. Walk-forward needs >= {min_rows} rows (default initial window {init_rows}) "
+            f"at ~{int(settings.collector.get('feature_interval_s', 60))}s intervals before first forecasts appear."
+        )
     else:
         liq_score = _latest_task_preds("liquidity_score")
         liq_reg = _latest_task_preds("liquidity_regime")
