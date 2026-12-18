@@ -5,15 +5,19 @@ This module stores real collected data only. It never fabricates order book hist
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 
 import pandas as pd
 import requests
+
+from src.market_data import render_request_url
 
 from .config import LiquidityIntelligenceSettings
 from .features import add_rolling_features, build_feature_row
@@ -42,12 +46,54 @@ class BinanceFuturesMarketClient:
         self.settings = settings
         self.base = str(settings.collector.get("rest_base_url", "https://fapi.binance.com")).rstrip("/")
         self.session = session or requests.Session()
+        self.proxy_url_template = (
+            os.environ.get("BINANCE_PROXY_URL_TEMPLATE")
+            or os.environ.get("BINANCE_PROXY")
+            or str(settings.collector.get("proxy_url_template") or settings.collector.get("proxy") or "")
+        ).strip() or "https://quantnet-fapi-relay.vercel.app/api/fetch?url={urlencoded}"
+
+    def _request_target(self, path: str, params: Dict[str, Any]) -> tuple[str, Optional[Dict[str, Any]]]:
+        params = {k: v for k, v in params.items() if v is not None}
+        target_url = f"{self.base}{path}?{urlencode(params)}" if params else f"{self.base}{path}"
+        if not self.proxy_url_template:
+            return self.base + path, params
+        return render_request_url(self.proxy_url_template, target_url), None
 
     def _get(self, path: str, params: Dict[str, Any]) -> Any:
-        url = self.base + path
-        r = self.session.get(url, params=params, timeout=20)
-        r.raise_for_status()
-        return r.json()
+        url, request_params = self._request_target(path, params)
+        kwargs: Dict[str, Any] = {"timeout": 20}
+        if request_params is not None:
+            kwargs["params"] = request_params
+        if self.proxy_url_template:
+            kwargs["headers"] = {"Origin": "http://localhost"}
+        r = self.session.get(url, **kwargs)
+        try:
+            r.raise_for_status()
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if self.proxy_url_template and status in (403, 451):
+                raise RuntimeError(
+                    f"Binance returned HTTP {status} through the configured proxy. "
+                    "Check that the relay points to a Binance-fapi-allowed region and the template includes {url} or {urlencoded}."
+                ) from exc
+            if not self.proxy_url_template and status in (403, 451):
+                raise RuntimeError(
+                    f"Binance REST request was blocked with HTTP {status} (restricted location). "
+                    "Set BINANCE_PROXY_URL_TEMPLATE (or liquidity collector proxy_url_template) to the same relay used by Download Data, "
+                    "for example https://quantnet-fapi-relay.vercel.app/api/fetch?url={urlencoded}."
+                ) from exc
+            raise
+        try:
+            return r.json()
+        except Exception as exc:
+            if self.proxy_url_template:
+                text = r.text[:300]
+                raise RuntimeError(
+                    "Proxy returned a non-JSON response for Binance request. "
+                    "Ensure the proxy URL template is a raw passthrough and includes {url}/{urlencoded}. "
+                    f"Response starts with: {text!r}"
+                ) from exc
+            raise
 
     def depth_snapshot(self, symbol: Optional[str] = None, limit: Optional[int] = None) -> Dict[str, Any]:
         return self._get("/fapi/v1/depth", {"symbol": symbol or self.settings.symbol, "limit": int(limit or self.settings.collector.get("snapshot_limit", 1000))})

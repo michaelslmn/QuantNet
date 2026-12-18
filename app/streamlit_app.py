@@ -6091,10 +6091,16 @@ def page_liquidity_intelligence(ctx: Dict[str, Any]) -> None:
     c4.metric("Latest forecast origin", snap.origin_timestamp or "?")
 
     with st.expander("Data collection / status", expanded=not bool(derived_cov.get("rows", 0))):
+        proxy_template = (
+            os.environ.get("BINANCE_PROXY_URL_TEMPLATE")
+            or os.environ.get("BINANCE_PROXY")
+            or str(settings.collector.get("proxy_url_template") or settings.collector.get("proxy") or "")
+        ).strip() or "https://quantnet-fapi-relay.vercel.app/api/fetch?url={urlencoded} (default)"
         st.write({
             "exchange": settings.exchange,
             "symbol": settings.symbol,
             "storage_root": str(settings.storage_root()),
+            "rest_proxy": proxy_template,
             "collector_ws_streams": {
                 "depth": settings.collector.get("depth_stream"),
                 "trades": settings.collector.get("trade_stream"),
@@ -6129,7 +6135,10 @@ def page_liquidity_intelligence(ctx: Dict[str, Any]) -> None:
                         st.json(res)
                         st.rerun()
                     except Exception as e:
-                        st.error(f"Collection failed: {type(e).__name__}: {e}")
+                        msg = str(e)
+                        st.error(f"Collection failed: {type(e).__name__}: {msg}")
+                        if "451" in msg or "restricted location" in msg.lower():
+                            st.info("REST collection uses the same relay style as Download Data. Set BINANCE_PROXY_URL_TEMPLATE (or liquidity collector proxy_url_template) to a Binance-fapi-allowed relay, e.g. https://quantnet-fapi-relay.vercel.app/api/fetch?url={urlencoded}.")
             if col_b.button("Run walk-forward forecast update (real data only)", key="liq_run_wf"):
                 with st.spinner("Running walk-forward liquidity forecasts on collected real data..."):
                     try:
