@@ -373,8 +373,11 @@ def settings_from_mapping(raw: Mapping[str, Any], *, base_dir: Path | None = Non
 
 def settings_from_config(cfg: Config | None = None) -> LiquidityIntelligenceSettings:
     cfg = cfg or load_config()
-    raw = cfg.raw if isinstance(cfg.raw, Mapping) else {}
-    liq = raw.get("liquidity_intelligence", {})
+    try:
+        liq = cfg.get("liquidity_intelligence", {})
+    except Exception:
+        raw = getattr(cfg, "raw", None)
+        liq = raw.get("liquidity_intelligence", {}) if isinstance(raw, Mapping) else {}
     if not isinstance(liq, Mapping):
         liq = {}
     return settings_from_mapping({"liquidity_intelligence": liq})
