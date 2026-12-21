@@ -45,6 +45,7 @@ from src.auth import (  # noqa: E402
 from src.config import Config, load_config  # noqa: E402
 from src.data_loader import load_ohlcv, load_ohlcv_bytes  # noqa: E402
 from src.online_detector import RegimeDetector  # noqa: E402
+from src.signals import compute_signals  # noqa: E402
 from src.hsmm import (  # noqa: E402
     HSMM,
     HSMMConfig,
@@ -12953,8 +12954,155 @@ def page_sentiment_intelligence(ctx: Dict[str, Any]) -> None:
     st.json({"coverage": coverage.get("datasets", {}), "source_status": source_status})
 
 
+@st.cache_data(show_spinner="Evaluating signal agreement...")
+def signals_payload(
+    frame: pd.DataFrame, model_path: str, hsmm_bars: int, config_sig: str
+) -> Dict[str, Any]:
+    """One shared consensus payload, computed exactly as the hourly job does."""
+    return compute_signals(frame, load_config(), model_path, hsmm_bars=int(hsmm_bars))
+
+
+def page_signals(ctx: Dict[str, Any]) -> None:
+    st.header("Signals")
+    if not require_artifacts(ctx):
+        return
+    st.caption(
+        "Direction consensus from HMM, HSMM and Trend Intelligence on futures "
+        "BTCUSDT 15m candles. All three readings are causal and use only the "
+        "trailing window shown below."
+    )
+
+    hsmm_bars = st.number_input(
+        "Bars used for the HSMM fit",
+        min_value=600,
+        max_value=4000,
+        value=3000,
+        step=500,
+        key="signals_hsmm_bars",
+    )
+    ohlcv = data_tail(ctx, n=int(hsmm_bars))
+    if ohlcv is None or ohlcv.empty:
+        st.warning(
+            "No usable OHLCV data, so there is no direction reading to show. "
+            "Upload a CSV/Parquet file in the sidebar, or fix the data path."
+        )
+        return
+
+    config_sig = json.dumps(ctx["cfg"].as_dict(), sort_keys=True, default=str)
+    payload = signals_payload(
+        ohlcv, str(ctx["model_path"]), int(hsmm_bars), config_sig
+    )
+    agreement = payload.get("agreement") or {}
+    directions = agreement.get("directions") or {}
+    readings = agreement.get("readings") or {}
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Agreement", str(agreement.get("status", "NO AGREE")))
+    c2.metric("Direction", str(agreement.get("direction") or "—"))
+    c3.metric("As of", fmt_ts(payload.get("as_of")))
+    st.caption(agreement.get("reason", ""))
+
+    rows = []
+    for name, label in (("hmm", "HMM"), ("hsmm", "HSMM"), ("trend", "Trend Intelligence")):
+        detail = readings.get(name) or {}
+        reading = (
+            detail.get("regime_key")
+            or detail.get("raw_direction")
+            or detail.get("label")
+            or "—"
+        )
+        value = detail.get("confidence")
+        if value is None:
+            value = detail.get("score")
+        rows.append(
+            {
+                "Component": label,
+                "Direction": directions.get(name) or "unavailable",
+                "Reading": reading,
+                "Confidence / score": _number(value, 4) if value is not None else "—",
+                "Bars": (
+                    str(detail.get("bars_used"))
+                    if detail.get("bars_used") is not None
+                    else "—"
+                ),
+            }
+        )
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    st.subheader("HSMM persistence")
+    hsmm = payload.get("hsmm") or {}
+    if not hsmm.get("available"):
+        st.info(str(hsmm.get("reason") or "HSMM reading unavailable."))
+    else:
+        st.caption(
+            f"Current regime: `{hsmm.get('current_regime_key')}` | "
+            f"age: {hsmm.get('age_bars')} bars | fitted on {hsmm.get('bars_used')} bars"
+        )
+        horizon_labels = {"4": "1h", "12": "3h", "24": "6h", "48": "12h", "96": "24h"}
+        persistence_rows = []
+        for key, value in (hsmm.get("persistence") or {}).items():
+            if not str(key).startswith("hsmm_survival_"):
+                continue
+            horizon = str(key).rsplit("_", 1)[-1]
+            persistence_rows.append(
+                {
+                    "Horizon": horizon_labels.get(horizon, f"{horizon} bars"),
+                    "P(same regime)": float(value),
+                }
+            )
+        if persistence_rows:
+            st.dataframe(pd.DataFrame(persistence_rows), hide_index=True, width="stretch")
+        next_rows = [
+            {
+                "Next regime": str(key)
+                .replace("hsmm_next_", "")
+                .replace("_prob", "")
+                .upper(),
+                "Probability": float(value),
+            }
+            for key, value in (hsmm.get("next_probabilities") or {}).items()
+        ]
+        if next_rows:
+            st.dataframe(pd.DataFrame(next_rows), hide_index=True, width="stretch")
+
+    st.subheader("Trend Intelligence ledger snapshot")
+    snapshot = payload.get("trend_snapshot") or {}
+    if snapshot.get("available"):
+        keys = (
+            "timestamp",
+            "forecast_horizon",
+            "trend_direction",
+            "trend_strength_category",
+            "trend_strength_score",
+            "prob_continuation",
+            "prob_reversal",
+            "prob_bull",
+            "prob_bear",
+            "prob_neutral",
+            "stale",
+            "age_bars",
+            "note",
+        )
+        show_json({key: snapshot.get(key) for key in keys})
+    else:
+        st.info(str(snapshot.get("note") or "No trend ledger snapshot available."))
+    with st.expander("Raw current_state payload"):
+        show_json(payload.get("trend") or {})
+
+    if payload.get("errors"):
+        st.caption("Component warnings: " + "; ".join(str(e) for e in payload["errors"]))
+    with st.expander("Raw signals payload"):
+        show_json(payload)
+
+    st.warning(
+        "Consensus display only — not financial advice. No positions, PnL or "
+        "backtest are computed here; agreement is not a trade signal."
+    )
+
+
 PAGES = {
     "Current regime": page_current,
+    "Signals": page_signals,
     "Timeline (at a time)": page_timeline,
     "Price & regimes": page_price,
     "Transitions": page_transitions,
@@ -12977,6 +13125,7 @@ PAGES = {
 #: Pages that perform work or write local state require the corresponding permission.
 #: Everything else is readable by any authenticated role.
 PAGE_PERMISSIONS: Dict[str, str] = {
+    "Signals": "view",
     "Regime persistence": "run_models",
     "Walk-forward": "run_models",
     "Change detection": "run_models",

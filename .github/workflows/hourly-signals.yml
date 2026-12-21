@@ -1,0 +1,54 @@
+name: Hourly direction signals
+
+on:
+  workflow_dispatch:
+  # Runs 30 minutes after update-data.yml so the checkout already has the newest
+  # futures BTCUSDT 15m candles. This job records signals only; the data workflow
+  # remains the sole owner of data/sincestart.parquet and its manifest.
+  schedule:
+    - cron: "47 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install signal dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pandas scipy scikit-learn hmmlearn PyYAML pyarrow requests
+
+      - name: Download the incremental tail and evaluate agreement
+        env:
+          BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
+          BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
+          # Optional Telegram hook. Unset secrets leave the job offline and the
+          # state records "telegram disabled".
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -o pipefail
+          python scripts/hourly_signals.py --once | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Persist dedupe state and signal history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add outputs/signals/state.json outputs/signals/history.jsonl
+          if git diff --cached --quiet; then
+            echo "Signal state unchanged; nothing to commit."
+            exit 0
+          fi
+          git commit -m "chore: record hourly BTCUSDT 15m direction signals"
+          git push
