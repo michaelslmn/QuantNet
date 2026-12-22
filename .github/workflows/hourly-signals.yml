@@ -33,8 +33,8 @@ jobs:
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
-          # Telegram notification (sends only when HMM+HSMM+Trend agree and the
-          # agreement is new/changed). Add repo secrets to enable.
+          # Telegram notification (sends every hourly run when HMM+HSMM+Trend agree).
+          # Add repo secrets to enable.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |

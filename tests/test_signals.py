@@ -101,7 +101,7 @@ def test_missing_component_prevents_agreement():
     assert disabled["all_agree"] is False
 
 
-def test_notification_only_on_new_or_changed_agreement(hourly):
+def test_notification_when_models_agree(hourly):
     bull = evaluate_agreement(
         {"regime_key": "BULL"},
         {"current_regime_key": "BULL"},
@@ -119,11 +119,12 @@ def test_notification_only_on_new_or_changed_agreement(hourly):
     )
 
     assert hourly.notification_due({}, bull) is True
+    # Same agreement on a later hourly run should still notify.
     standing = {
         "last_agreement": {"all_agree": True, "direction": "BULL"},
         "last_notified": {"signature": "BULL", "sent": True},
     }
-    assert hourly.notification_due(standing, bull) is False
+    assert hourly.notification_due(standing, bull) is True
     assert hourly.notification_due(standing, bear) is True
     assert hourly.notification_due(standing, no_agree) is False
     after_disagreement = {
@@ -131,11 +132,6 @@ def test_notification_only_on_new_or_changed_agreement(hourly):
         "last_notified": {"signature": "BULL", "sent": True},
     }
     assert hourly.notification_due(after_disagreement, bull) is True
-    unsent = {
-        "last_agreement": {"all_agree": True, "direction": "BULL"},
-        "last_notified": {"signature": "BULL", "sent": False, "status": "disabled"},
-    }
-    assert hourly.notification_due(unsent, bull) is True
 
 
 def test_provenance_meta_yields_relay_template(hourly, tmp_path):

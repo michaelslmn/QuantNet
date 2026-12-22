@@ -10,9 +10,10 @@ with ``--once`` from a cron schedule.  Each run:
 4. records dedupe state in ``outputs/signals/state.json``.
 
 Telegram delivery is opt-in. It fires only when both ``TELEGRAM_BOT_TOKEN`` and
-``TELEGRAM_CHAT_ID`` are available, and only when a new agreement appears or its
-agreed direction changes. Credentials can be provided via environment variables or
-a local gitignored ``.env`` / ``config/telegram.local.json`` file.
+``TELEGRAM_CHAT_ID`` are available, and whenever HMM + HSMM + Trend Intelligence
+agree (including when the same agreement continues, since the check time changes).
+Credentials can be provided via environment variables or a local gitignored
+``.env`` / ``config/telegram.local.json`` file.
 """
 
 from __future__ import annotations
@@ -245,10 +246,7 @@ def download_update(
 
 
 def notification_signature(agreement: Mapping[str, Any]) -> Optional[str]:
-    """One signature per *direction*, not per hourly timestamp.
-
-    Otherwise every hourly run of a standing BULL agreement would look "new".
-    """
+    """Signature for a currently agreeing direction."""
     if not bool(agreement.get("all_agree")):
         return None
     direction = agreement.get("direction")
@@ -258,24 +256,13 @@ def notification_signature(agreement: Mapping[str, Any]) -> Optional[str]:
 def notification_due(
     previous_state: Mapping[str, Any], agreement: Mapping[str, Any]
 ) -> bool:
-    """Notify only on entry into agreement or a change of agreed direction."""
+    """Notify whenever all three models agree.
+
+    The hourly job runs at a new timestamp each time, so an ongoing agreement
+    should still produce a notification.
+    """
     signature = notification_signature(agreement)
-    if signature is None:
-        return False
-    last_agreement = previous_state.get("last_agreement") or {}
-    last_notified = previous_state.get("last_notified") or {}
-    if not isinstance(last_agreement, Mapping) or not isinstance(last_notified, Mapping):
-        return True
-    if not bool(last_agreement.get("all_agree")):
-        return True
-    if str(last_agreement.get("direction")) != signature:
-        return True
-    # Dedupe guard for state files written by an older version of this job.
-    # If a previous run recorded a due notification but could not send it
-    # (e.g. credentials not configured yet), retry when the same agreement holds.
-    if not bool(last_notified.get("sent")):
-        return True
-    return str(last_notified.get("signature") or "") != signature
+    return signature is not None
 
 
 TELEGRAM_CONFIG_PATH = ROOT / "config" / "telegram.local.json"
@@ -348,7 +335,7 @@ def _notify(
     if not result["enabled"]:
         result["status"] = "disabled"
         result["detail"] = (
-            "New agreement detected; Telegram disabled "
+            "Agreement detected; Telegram disabled "
             "(set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID or create config/telegram.local.json)."
         )
         return result
@@ -488,7 +475,7 @@ def run_once(args: argparse.Namespace) -> int:
     if due:
         print(telegram.get("detail") or f"Telegram status: {telegram['status']}")
     else:
-        print("No new agreement; notification skipped.")
+        print("No agreement; notification skipped.")
     print(f"State: {state_path} | History: {history_path}")
     return 0
 
