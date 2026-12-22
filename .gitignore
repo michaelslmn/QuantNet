@@ -36,6 +36,12 @@ outputs/market_structure/*
 !outputs/market_structure/ledger.parquet
 !outputs/market_structure/evaluations.parquet
 
+# ---- Hourly signals dedupe state (committed by hourly-signals.yml) ----
+!outputs/signals/
+outputs/signals/*
+!outputs/signals/state.json
+!outputs/signals/history.jsonl
+
 # ---- Secrets / local overrides ----
 .env
 config/local.yaml
