@@ -2,11 +2,11 @@ name: Hourly direction signals
 
 on:
   workflow_dispatch:
-  # Runs 30 minutes after update-data.yml so the checkout already has the newest
-  # futures BTCUSDT 15m candles. This job records signals only; the data workflow
-  # remains the sole owner of data/sincestart.parquet and its manifest.
+  # Runs at the top of every UTC hour. The script downloads the latest futures
+  # candles itself; the data workflow remains the sole owner of
+  # data/sincestart.parquet and its manifest.
   schedule:
-    - cron: "47 * * * *"
+    - cron: "0 * * * *"
 
 permissions:
   contents: write
