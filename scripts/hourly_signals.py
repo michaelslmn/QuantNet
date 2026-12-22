@@ -9,10 +9,10 @@ with ``--once`` from a cron schedule.  Each run:
 3. appends a compact row to ``outputs/signals/history.jsonl``;
 4. records dedupe state in ``outputs/signals/state.json``.
 
-Telegram delivery is an explicit *opt-in hook*, not part of this change's behaviour.
-It fires only when both ``TELEGRAM_BOT_TOKEN`` and ``TELEGRAM_CHAT_ID`` are set,
-and only when a new agreement appears or its direction changes.  With no credentials
-the run prints "telegram disabled" and still records the would-be notification.
+Telegram delivery is opt-in. It fires only when both ``TELEGRAM_BOT_TOKEN`` and
+``TELEGRAM_CHAT_ID`` are available, and only when a new agreement appears or its
+agreed direction changes. Credentials can be provided via environment variables or
+a local gitignored ``.env`` / ``config/telegram.local.json`` file.
 """
 
 from __future__ import annotations
@@ -95,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-download",
         action="store_true",
         help="Evaluate the existing file only (useful offline or for tests).",
+    )
+    parser.add_argument(
+        "--test-telegram",
+        action="store_true",
+        help="Send a test Telegram message and exit (requires credentials).",
     )
     return parser
 
@@ -266,22 +271,41 @@ def notification_due(
     if str(last_agreement.get("direction")) != signature:
         return True
     # Dedupe guard for state files written by an older version of this job.
+    # If a previous run recorded a due notification but could not send it
+    # (e.g. credentials not configured yet), retry when the same agreement holds.
+    if not bool(last_notified.get("sent")):
+        return True
     return str(last_notified.get("signature") or "") != signature
 
 
+TELEGRAM_CONFIG_PATH = ROOT / "config" / "telegram.local.json"
+
+
+def _read_telegram_config() -> Dict[str, str]:
+    path = Path(os.getenv("TELEGRAM_CONFIG_PATH", str(TELEGRAM_CONFIG_PATH)))
+    if not path.exists() or not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {str(k): str(v).strip() for k, v in payload.items() if str(v).strip()}
+
+
 def _telegram_credentials() -> Tuple[str, str]:
-    return (
-        os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
-        os.getenv("TELEGRAM_CHAT_ID", "").strip(),
-    )
+    cfg = _read_telegram_config()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or cfg.get("TELEGRAM_BOT_TOKEN", "")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip() or cfg.get("TELEGRAM_CHAT_ID", "")
+    return token, chat_id
 
 
 def send_telegram(message: str) -> Tuple[bool, str]:
     """The single optional network egress for this job.
 
-    TODO(telegram): enable this hook once bot credentials are provisioned.  Both
-    environment variables must be set, so local runs and CI without secrets remain
-    completely offline with respect to Telegram.
+    Sends only when credentials are configured via env vars or the local telegram
+    config file. Local/CI runs without credentials remain offline.
     """
     token, chat_id = _telegram_credentials()
     if not token or not chat_id:
@@ -325,7 +349,7 @@ def _notify(
         result["status"] = "disabled"
         result["detail"] = (
             "New agreement detected; Telegram disabled "
-            "(set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to enable the hook)."
+            "(set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID or create config/telegram.local.json)."
         )
         return result
     sent, detail = send_telegram(message)
@@ -473,6 +497,12 @@ def main(argv: Optional[Any] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.interval_minutes < 1:
         raise SystemExit("--interval-minutes must be at least 1")
+    if args.test_telegram:
+        ok, detail = send_telegram(
+            "QuantNet test notification: hourly Signals agreement alerts are configured."
+        )
+        print(detail)
+        return 0 if ok else 1
     if args.once:
         return run_once(args)
 

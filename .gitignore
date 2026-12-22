@@ -40,6 +40,8 @@ outputs/market_structure/*
 .env
 config/local.yaml
 config/*.local.yaml
+config/telegram.local.json
+config/*.local.json
 
 # ---- Editors / OS ----
 .vscode/

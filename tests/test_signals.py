@@ -121,16 +121,21 @@ def test_notification_only_on_new_or_changed_agreement(hourly):
     assert hourly.notification_due({}, bull) is True
     standing = {
         "last_agreement": {"all_agree": True, "direction": "BULL"},
-        "last_notified": {"signature": "BULL"},
+        "last_notified": {"signature": "BULL", "sent": True},
     }
     assert hourly.notification_due(standing, bull) is False
     assert hourly.notification_due(standing, bear) is True
     assert hourly.notification_due(standing, no_agree) is False
     after_disagreement = {
         "last_agreement": {"all_agree": False, "direction": None},
-        "last_notified": {"signature": "BULL"},
+        "last_notified": {"signature": "BULL", "sent": True},
     }
     assert hourly.notification_due(after_disagreement, bull) is True
+    unsent = {
+        "last_agreement": {"all_agree": True, "direction": "BULL"},
+        "last_notified": {"signature": "BULL", "sent": False, "status": "disabled"},
+    }
+    assert hourly.notification_due(unsent, bull) is True
 
 
 def test_provenance_meta_yields_relay_template(hourly, tmp_path):
