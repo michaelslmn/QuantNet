@@ -1,15 +1,14 @@
-name: Hourly direction signals
+﻿name: Hourly direction signals
 
 on:
   workflow_dispatch:
-  # Runs at the top of every UTC hour. The script downloads the latest futures
-  # candles itself; the data workflow remains the sole owner of
-  # data/sincestart.parquet and its manifest.
-  schedule:
-    - cron: "0 * * * *"
 
 permissions:
   contents: write
+
+concurrency:
+  group: hourly-data-signals
+  cancel-in-progress: false
 
 jobs:
   signals:
@@ -51,4 +50,5 @@ jobs:
             exit 0
           fi
           git commit -m "chore: record hourly BTCUSDT 15m direction signals"
+          git pull --rebase origin main
           git push
