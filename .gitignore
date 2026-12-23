@@ -79,3 +79,8 @@ nul
 android/.gradle/
 android/local.properties
 android/*.iml
+
+# ---- Cloudflare Worker ----
+node_modules/
+.wrangler/
+cloudflare/hourly-trigger/.dev.vars

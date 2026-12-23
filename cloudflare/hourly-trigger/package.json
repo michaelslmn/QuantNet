@@ -1,0 +1,13 @@
+{
+  "name": "quantnet-hourly-trigger",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

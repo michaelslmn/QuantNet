@@ -1,0 +1,11 @@
+name = "quantnet-hourly-trigger"
+main = "worker.js"
+compatibility_date = "2026-12-23"
+workers_dev = false
+
+[triggers]
+# Cloudflare cron triggers use UTC. Runs at the top of every hour.
+crons = ["0 * * * *"]
+
+[observability]
+enabled = true
