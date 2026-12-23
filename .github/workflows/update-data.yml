@@ -3,6 +3,12 @@
 on:
   # Manual button from the Android app or the GitHub Actions page.
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Run even if this UTC hour was already processed"
+        required: false
+        default: false
+        type: boolean
   # Poll frequently because GitHub's scheduler is best-effort and can delay or
   # drop an individual trigger. A gate step below exits early once this UTC hour
   # has already been processed, so only one run per hour does real work/notifies.
@@ -26,10 +32,11 @@ jobs:
 
       - name: Check whether this UTC hour already ran
         id: gate
-        if: github.event_name == 'schedule'
+        env:
+          FORCE_RUN: ${{ github.event.inputs.force }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import datetime, json
+          import datetime, json, os
           from pathlib import Path
           hour = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H")
           state = Path("outputs/signals/state.json")
@@ -40,24 +47,26 @@ jobs:
                   already = checked.startswith(hour)
               except Exception:
                   already = False
-          print(f"skip={'true' if already else 'false'}")
+          force = os.environ.get("FORCE_RUN", "").strip().lower() == "true"
+          skip = already and not force
+          print(f"skip={'true' if skip else 'false'}")
           PY
           echo "Current UTC hour: $(date -u +%Y-%m-%dT%H); already processed: ${{ steps.gate.outputs.skip }}"
 
       - name: Set up Python
-        if: github.event_name != 'schedule' || steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        if: github.event_name != 'schedule' || steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install numpy pandas scipy scikit-learn hmmlearn PyYAML pyarrow requests
 
       - name: Fetch, validate and stage latest Binance futures candles
-        if: github.event_name != 'schedule' || steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true'
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_PROXY_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
@@ -66,7 +75,7 @@ jobs:
           python scripts/update_data_from_binance.py | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Commit validated dataset and manifest together
-        if: github.event_name != 'schedule' || steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true'
         run: |
           set -o pipefail
           git config user.name "github-actions[bot]"
@@ -84,7 +93,7 @@ jobs:
           fi
 
       - name: Evaluate signals and notify Telegram when all 3 agree
-        if: github.event_name != 'schedule' || steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true'
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
@@ -96,7 +105,7 @@ jobs:
           python scripts/hourly_signals.py --once --no-download | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Persist dedupe state and signal history
-        if: github.event_name != 'schedule' || steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true'
         run: |
           set -o pipefail
           git config user.name "github-actions[bot]"
