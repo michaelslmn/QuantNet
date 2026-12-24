@@ -2,6 +2,12 @@
 
 on:
   workflow_dispatch:
+    inputs:
+      list_chats:
+        description: "List Telegram chat/group IDs visible to the bot and exit"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -28,19 +34,30 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pandas scipy scikit-learn hmmlearn PyYAML pyarrow requests
 
+      - name: List Telegram chats
+        if: ${{ inputs.list_chats }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          set -o pipefail
+          python scripts/hourly_signals.py --list-telegram-chats | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Download the incremental tail and evaluate agreement
+        if: ${{ !inputs.list_chats }}
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
           # Telegram notification (sends every hourly run when HMM+HSMM+Trend agree).
-          # Add repo secrets to enable.
+          # Add repo secrets to enable. Chat IDs can include Telegram groups (negative).
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
         run: |
           set -o pipefail
           python scripts/hourly_signals.py --once | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Persist dedupe state and signal history
+        if: ${{ !inputs.list_chats }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

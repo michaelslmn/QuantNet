@@ -134,6 +134,39 @@ def test_notification_when_models_agree(hourly):
     assert hourly.notification_due(after_disagreement, bull) is True
 
 
+def test_telegram_accepts_chat_id_lists_and_groups(hourly, monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "364359496")
+    monkeypatch.setenv("TELEGRAM_CHAT_IDS", "-1001234567890, 364359496")
+    monkeypatch.setenv("TELEGRAM_CONFIG_PATH", str(tmp_path / "missing.json"))
+
+    token, chat_ids = hourly._telegram_credentials()
+    assert token == "test-token"
+    assert chat_ids == ["-1001234567890", "364359496"]
+
+
+def test_telegram_config_can_store_chat_id_list(hourly, monkeypatch, tmp_path):
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_IDS", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg = tmp_path / "telegram.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "TELEGRAM_BOT_TOKEN": "cfg-token",
+                "TELEGRAM_CHAT_ID": "364359496",
+                "TELEGRAM_CHAT_IDS": ["-1001234567890"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TELEGRAM_CONFIG_PATH", str(cfg))
+
+    token, chat_ids = hourly._telegram_credentials()
+    assert token == "cfg-token"
+    assert chat_ids == ["-1001234567890", "364359496"]
+
+
 def test_provenance_meta_yields_relay_template(hourly, tmp_path):
     data = tmp_path / "sincestart.parquet"
     data.touch()

@@ -9,11 +9,13 @@ with ``--once`` from a cron schedule.  Each run:
 3. appends a compact row to ``outputs/signals/history.jsonl``;
 4. records dedupe state in ``outputs/signals/state.json``.
 
-Telegram delivery is opt-in. It fires only when both ``TELEGRAM_BOT_TOKEN`` and
-``TELEGRAM_CHAT_ID`` are available, and whenever HMM + HSMM + Trend Intelligence
-agree (including when the same agreement continues, since the check time changes).
-Credentials can be provided via environment variables or a local gitignored
-``.env`` / ``config/telegram.local.json`` file.
+Telegram delivery is opt-in. It fires only when ``TELEGRAM_BOT_TOKEN`` and at
+least one chat id (``TELEGRAM_CHAT_ID`` and/or comma-separated
+``TELEGRAM_CHAT_IDS``; group ids are negative) are available, and whenever
+HMM + HSMM + Trend Intelligence agree (including when the same agreement
+continues, since the check time changes). Credentials can be provided via
+environment variables or a local gitignored ``.env`` /
+``config/telegram.local.json`` file.
 """
 
 from __future__ import annotations
@@ -21,10 +23,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import pandas as pd
@@ -101,6 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--test-telegram",
         action="store_true",
         help="Send a test Telegram message and exit (requires credentials).",
+    )
+    parser.add_argument(
+        "--list-telegram-chats",
+        action="store_true",
+        help="Print Telegram chat/group ids visible to the bot via getUpdates.",
     )
     return parser
 
@@ -268,7 +276,7 @@ def notification_due(
 TELEGRAM_CONFIG_PATH = ROOT / "config" / "telegram.local.json"
 
 
-def _read_telegram_config() -> Dict[str, str]:
+def _read_telegram_config() -> Dict[str, Any]:
     path = Path(os.getenv("TELEGRAM_CONFIG_PATH", str(TELEGRAM_CONFIG_PATH)))
     if not path.exists() or not path.is_file():
         return {}
@@ -278,14 +286,45 @@ def _read_telegram_config() -> Dict[str, str]:
         return {}
     if not isinstance(payload, dict):
         return {}
-    return {str(k): str(v).strip() for k, v in payload.items() if str(v).strip()}
+    config: Dict[str, Any] = {}
+    for key, value in payload.items():
+        if isinstance(value, (list, tuple)):
+            items = [str(item).strip() for item in value if str(item).strip()]
+            if items:
+                config[str(key)] = items
+        else:
+            text = str(value).strip()
+            if text:
+                config[str(key)] = text
+    return config
 
 
-def _telegram_credentials() -> Tuple[str, str]:
+def _parse_chat_ids(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        items = [str(item).strip() for item in value]
+    else:
+        items = [item.strip() for item in re.split(r"[\s,;]+", str(value))]
+    return list(dict.fromkeys(item for item in items if item))
+
+
+def _telegram_credentials() -> Tuple[str, List[str]]:
     cfg = _read_telegram_config()
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or cfg.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip() or cfg.get("TELEGRAM_CHAT_ID", "")
-    return token, chat_id
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or str(
+        cfg.get("TELEGRAM_BOT_TOKEN", "")
+    ).strip()
+    env_chats = _parse_chat_ids(os.getenv("TELEGRAM_CHAT_IDS")) + _parse_chat_ids(
+        os.getenv("TELEGRAM_CHAT_ID")
+    )
+    if env_chats:
+        chat_ids = list(dict.fromkeys(env_chats))
+    else:
+        config_chats = _parse_chat_ids(cfg.get("TELEGRAM_CHAT_IDS")) + _parse_chat_ids(
+            cfg.get("TELEGRAM_CHAT_ID")
+        )
+        chat_ids = list(dict.fromkeys(config_chats))
+    return token, chat_ids
 
 
 def send_telegram(message: str) -> Tuple[bool, str]:
@@ -294,22 +333,98 @@ def send_telegram(message: str) -> Tuple[bool, str]:
     Sends only when credentials are configured via env vars or the local telegram
     config file. Local/CI runs without credentials remain offline.
     """
-    token, chat_id = _telegram_credentials()
-    if not token or not chat_id:
+    token, chat_ids = _telegram_credentials()
+    if not token or not chat_ids:
         return False, "telegram disabled (credentials not configured)"
     try:
         import requests
-
-        response = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            data={"chat_id": chat_id, "text": message},
-            timeout=10,
-        )
     except Exception as exc:
         return False, f"telegram failed: {type(exc).__name__}: {exc}"
-    if not response.ok:
-        return False, f"telegram failed: HTTP {response.status_code}"
-    return True, "telegram sent"
+
+    sent: List[str] = []
+    failures: List[str] = []
+    for chat_id in chat_ids:
+        try:
+            response = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data={"chat_id": chat_id, "text": message},
+                timeout=10,
+            )
+        except Exception as exc:
+            failures.append(f"{chat_id}: {type(exc).__name__}: {exc}")
+            continue
+        if response.ok:
+            sent.append(chat_id)
+        else:
+            failures.append(f"{chat_id}: HTTP {response.status_code}")
+    if failures:
+        detail = "telegram failed for " + "; ".join(failures)
+        if sent:
+            detail += f" (sent to {len(sent)}/{len(chat_ids)})"
+        return False, detail
+    if len(sent) == 1:
+        return True, "telegram sent"
+    return True, f"telegram sent ({len(sent)} chats)"
+
+
+def list_telegram_chats() -> int:
+    """Print chats/groups the bot has seen via getUpdates (for discovering group ids)."""
+    token, _ = _telegram_credentials()
+    if not token:
+        print("TELEGRAM_BOT_TOKEN is not configured.", file=sys.stderr)
+        return 1
+    try:
+        import requests
+
+        response = requests.get(
+            f"https://api.telegram.org/bot{token}/getUpdates",
+            params={
+                "timeout": 0,
+                "allowed_updates": json.dumps(
+                    ["message", "edited_message", "channel_post", "my_chat_member", "chat_member"]
+                ),
+            },
+            timeout=15,
+        )
+        payload = response.json()
+    except Exception as exc:
+        print(f"Telegram getUpdates failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if not response.ok or not payload.get("ok"):
+        print(f"Telegram getUpdates failed: HTTP {response.status_code}", file=sys.stderr)
+        return 1
+    chats: Dict[str, Dict[str, Any]] = {}
+    for update in payload.get("result", []) or []:
+        if not isinstance(update, dict):
+            continue
+        for key in (
+            "message",
+            "edited_message",
+            "channel_post",
+            "my_chat_member",
+            "chat_member",
+            "channel_chat_member",
+        ):
+            container = update.get(key)
+            if not isinstance(container, dict):
+                continue
+            chat = container.get("chat")
+            if not isinstance(chat, dict) or chat.get("id") is None:
+                continue
+            chats[str(chat["id"])] = {
+                "id": chat.get("id"),
+                "type": chat.get("type") or "-",
+                "title": chat.get("title") or chat.get("username") or "-",
+            }
+    if not chats:
+        print(
+            "No Telegram chats found yet. Add the bot to the group, send a message "
+            "there, then run this again."
+        )
+        return 0
+    for info in chats.values():
+        print(f"chat_id={info['id']} type={info['type']} title={info['title']}")
+    return 0
 
 
 def _notification_message(agreement: Mapping[str, Any], as_of: Any) -> str:
@@ -329,14 +444,15 @@ def _notify(
     result: Dict[str, Any] = {"due": due, "sent": False, "status": "not_due"}
     if not due:
         return result
-    token, chat_id = _telegram_credentials()
-    result["enabled"] = bool(token and chat_id)
+    token, chat_ids = _telegram_credentials()
+    result["enabled"] = bool(token and chat_ids)
     message = _notification_message(agreement, as_of)
     if not result["enabled"]:
         result["status"] = "disabled"
         result["detail"] = (
             "Agreement detected; Telegram disabled "
-            "(set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID or create config/telegram.local.json)."
+            "(set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID/TELEGRAM_CHAT_IDS "
+            "or create config/telegram.local.json)."
         )
         return result
     sent, detail = send_telegram(message)
@@ -484,6 +600,8 @@ def main(argv: Optional[Any] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.interval_minutes < 1:
         raise SystemExit("--interval-minutes must be at least 1")
+    if args.list_telegram_chats:
+        return list_telegram_chats()
     if args.test_telegram:
         ok, detail = send_telegram(
             "QuantNet test notification: hourly Signals agreement alerts are configured."

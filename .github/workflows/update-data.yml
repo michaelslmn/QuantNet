@@ -100,6 +100,7 @@ jobs:
           # Sends Telegram every hourly run when HMM+HSMM+Trend agree.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
         run: |
           set -o pipefail
           python scripts/hourly_signals.py --once --no-download | tee -a "$GITHUB_STEP_SUMMARY"
