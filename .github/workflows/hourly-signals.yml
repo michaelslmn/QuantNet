@@ -8,6 +8,11 @@ on:
         required: false
         default: false
         type: boolean
+      test_telegram:
+        description: "Send a Telegram test message to all configured chats and exit"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -42,8 +47,18 @@ jobs:
           set -o pipefail
           python scripts/hourly_signals.py --list-telegram-chats | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Send Telegram test message
+        if: ${{ inputs.test_telegram }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
+        run: |
+          set -o pipefail
+          python scripts/hourly_signals.py --test-telegram | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Download the incremental tail and evaluate agreement
-        if: ${{ !inputs.list_chats }}
+        if: ${{ !inputs.list_chats && !inputs.test_telegram }}
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
@@ -57,7 +72,7 @@ jobs:
           python scripts/hourly_signals.py --once | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Persist dedupe state and signal history
-        if: ${{ !inputs.list_chats }}
+        if: ${{ !inputs.list_chats && !inputs.test_telegram }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
