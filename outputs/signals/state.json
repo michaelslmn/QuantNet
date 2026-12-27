@@ -1,23 +1,23 @@
 {
   "last_agreement": {
     "all_agree": true,
-    "as_of": "2026-12-27 06:45:00+00:00",
-    "direction": "SIDEWAYS",
-    "signature": "SIDEWAYS"
+    "as_of": "2026-12-27 07:45:00+00:00",
+    "direction": "BULL",
+    "signature": "BULL"
   },
-  "last_checked": "2026-12-27T07:00:52.231169+00:00",
+  "last_checked": "2026-12-27T08:01:02.566737+00:00",
   "last_data": {
     "path": "/home/runner/work/QuantNet/QuantNet/data/sincestart.parquet",
     "rows_written": 0,
     "source": "skipped (--no-download)"
   },
   "last_notified": {
-    "as_of": "2026-12-27 06:45:00+00:00",
+    "as_of": "2026-12-27 07:45:00+00:00",
     "channel": "telegram",
-    "checked_at": "2026-12-27T07:00:52.231169+00:00",
-    "direction": "SIDEWAYS",
+    "checked_at": "2026-12-27T08:01:02.566737+00:00",
+    "direction": "BULL",
     "sent": true,
-    "signature": "SIDEWAYS",
+    "signature": "BULL",
     "status": "sent"
   },
   "telegram": {
