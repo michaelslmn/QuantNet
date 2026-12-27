@@ -9,11 +9,11 @@
   ],
   "dataset": "BTCUSDT",
   "file": "data/sincestart.parquet",
-  "latest_candle": "2026-12-27T07:45:00+00:00",
-  "latest_completed_candle": "2026-12-27T07:45:00+00:00",
-  "rows": 255993,
-  "sha256": "5ad719658cd12aa3c1b2636c34ad500036e2015eb42be86d0f98078a372c568a",
+  "latest_candle": "2026-12-27T08:45:00+00:00",
+  "latest_completed_candle": "2026-12-27T08:45:00+00:00",
+  "rows": 255997,
+  "sha256": "a0bed309c5564b6eac3357ad6f9737266ae0334d3b2376e3a850f1e970d6d0e6",
   "timeframe": "15m",
-  "updated_at": "2026-12-27T08:00:56.039030+00:00",
-  "version": "btcusdt-15m-20261227T074500+0000-5ad719658cd1"
+  "updated_at": "2026-12-27T09:00:44.894228+00:00",
+  "version": "btcusdt-15m-20261227T084500+0000-a0bed309c556"
 }
