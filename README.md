@@ -381,7 +381,9 @@ For a live tail without waiting for the Vision archive, GitHub Actions refreshes
 which are outside the region that blocks Streamlit Cloud. The workflow
 `.github/workflows/update-data.yml` runs hourly and can also be dispatched manually.
 It re-fetches the last 2 days of 15m futures candles and commits only when the data
-changes, which triggers a Streamlit Cloud redeploy.
+changes, which triggers a Streamlit Cloud redeploy. Automatic Vercel Git deployments
+from `main` are disabled in `vercel.json` so hourly data and signal-state commits do not
+create Vercel production builds; manual Vercel deployments remain available.
 
 `scripts/update_data_from_binance.py` is the same updater runnable by hand. A minimal
 Android client lives in `android/`; it only asks GitHub to run the workflow, so the
