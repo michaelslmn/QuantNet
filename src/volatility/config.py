@@ -132,6 +132,7 @@ class VolatilitySettings:
     experiments_subdir: str = 'experiments'
     runtime: Dict[str, Any] = field(default_factory=dict)
     auto_refresh_window_bars: int = 15000
+    auto_refresh_on_load: bool = False
     enabled_models: Tuple[str, ...] = field(default_factory=tuple)
     raw: Dict[str, Any] = field(default_factory=dict)
 
@@ -237,6 +238,7 @@ class VolatilitySettings:
             "long_memory": dict(self.long_memory),
             "ensemble": dict(self.ensemble),
             "auto_refresh_window_bars": self.auto_refresh_window_bars,
+            "auto_refresh_on_load": self.auto_refresh_on_load,
             "artifacts_dir": str(self.artifacts_dir),
             "enabled_models": list(self.enabled_models),
         }
@@ -646,6 +648,10 @@ def settings_from_config(cfg: Optional[Config] = None) -> VolatilitySettings:
         "runtime.auto_refresh_window_bars",
         minimum=512,
     )
+    auto_refresh_on_load = _as_bool(
+        runtime.get("auto_refresh_on_load", False),
+        "runtime.auto_refresh_on_load",
+    )
     failure_policy = str(runtime.get("on_model_failure") or "continue").lower()
     if failure_policy not in {"continue", "fail"}:
         raise VolatilityConfigError(
@@ -702,8 +708,13 @@ def settings_from_config(cfg: Optional[Config] = None) -> VolatilitySettings:
         ledger_file=str(art_cfg.get("ledger_file") or "ledger.parquet"),
         evaluations_file=str(art_cfg.get("evaluations_file") or "evaluations.parquet"),
         experiments_subdir=str(art_cfg.get("experiments_subdir") or "experiments"),
-        runtime={**runtime, "on_model_failure": failure_policy},
+        runtime={
+            **runtime,
+            "on_model_failure": failure_policy,
+            "auto_refresh_on_load": auto_refresh_on_load,
+        },
         auto_refresh_window_bars=auto_refresh_window_bars,
+        auto_refresh_on_load=auto_refresh_on_load,
         enabled_models=tuple(enabled_models),
         realized=realized,
         egarch=egarch,

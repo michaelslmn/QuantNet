@@ -649,7 +649,13 @@ interval excludes zero **and** the relative gain clears `evaluation.min_relative
 
 From the page: choose models, origins, and horizons, then **Run forecast** (latest origin
 only) or **Run walk-forward evaluation**. Progress is reported and a failing model is
-isolated; the others still produce forecasts.
+isolated; the others still produce forecasts. Opening the page is read-only and never
+starts a fit: a latest-candle forecast fits on the trailing interactive window
+(`runtime.auto_refresh_window_bars`, default 15,000 bars), and optional on-load
+auto-refresh is disabled by default (`runtime.auto_refresh_on_load: false`) because
+fitting all models while opening the page blocks the UI. Auxiliary
+direction/spike/contraction/regime-class fits are computed once per origin and horizon
+and shared across variance models rather than refitted once per model.
 
 From the shell, for a reproducible experiment with the same code path:
 
@@ -708,6 +714,7 @@ units are defined.
 | `evaluation.*` | Minimum sample count, QLIKE epsilon, bootstrap reps/block/seed, volatility bins, materiality threshold |
 | `artifacts.*` | Output directory and file names |
 | `runtime.max_seconds`, `runtime.on_model_failure` | Runtime guard and failure isolation |
+| `runtime.auto_refresh_window_bars`, `runtime.auto_refresh_on_load` | Trailing training window for latest-candle forecasts and opt-in page-load auto-refresh (off by default) |
 
 Malformed values raise `VolatilityConfigError` naming the offending field. `config/default.yaml`
 is never written by the app or by a run.

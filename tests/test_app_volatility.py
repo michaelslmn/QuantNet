@@ -47,7 +47,13 @@ def _open_app(directory: Path) -> AppTest:
     _set_directory(directory)
     streamlit.cache_data.clear()
     streamlit.cache_resource.clear()
-    at = AppTest.from_file(str(APP), default_timeout=600).run()
+    at = AppTest.from_file(str(APP), default_timeout=600)
+    # The app ships with demo auth enabled by default; authenticate the test
+    # session so the page navigation is reachable, as in test_app_helpers.py.
+    at.session_state["auth_username"] = "admin"
+    at.session_state["auth_role"] = "admin"
+    at.session_state["auth_display_name"] = "Demo Administrator"
+    at.run()
     assert not at.exception, at.exception
     return at
 
@@ -225,6 +231,8 @@ def test_run_forecast_button_appends_to_the_ledger(tmp_path):
     assert len(forecasts) == 8  # one model, eight configured horizons (15m..24h)
     assert (forecasts["model_id"] == "historical").all()
     assert forecasts["horizon_label"].nunique() == 8
+    # Latest-candle forecasts fit on the trailing interactive window, not all ~256k bars.
+    assert int(forecasts["n_train"].max()) <= 15000
 
 
 # --------------------------------------------------------------------------------------

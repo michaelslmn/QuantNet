@@ -693,10 +693,16 @@ volatility_forecast:
   runtime:
     max_seconds: 1800
     on_model_failure: continue     # continue | fail
-    # Latest-candle auto-refresh fits on a trailing slice instead of the full
-    # history.  This must be at least features.min_history_bars; 15,000 bars is
-    # ~156 days of 15m data and keeps page loads responsive.
+    # Latest-candle forecasts (and optional on-load refresh) fit on a trailing
+    # slice instead of the full history.  This must be at least
+    # features.min_history_bars; 15,000 bars is ~156 days of 15m data and keeps
+    # interactive updates responsive.  The explicit walk-forward window selector
+    # is independent.
     auto_refresh_window_bars: 15000
+    # Off by default: fitting every model synchronously while opening the page
+    # blocks the UI.  Use the explicit Run forecast action instead, or enable
+    # this only if you accept the page-load wait.
+    auto_refresh_on_load: false
 
 # -----------------------------------------------------------------------------
 # 11. Trend Strength Intelligence

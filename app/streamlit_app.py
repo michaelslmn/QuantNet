@@ -8221,11 +8221,19 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
             if not origins.empty:
                 latest_origin = pd.Timestamp(origins.max())
 
-    _auto_refresh_enabled = "PYTEST_CURRENT_TEST" not in _os.environ
-    if _auto_refresh_enabled and data_end is not None:
-        needs_refresh = latest_origin is None or data_end > latest_origin
+    needs_refresh = bool(
+        data_end is not None and (latest_origin is None or data_end > latest_origin)
+    )
+    # On-load auto-refresh is opt-in: fitting every model synchronously while
+    # opening the page blocks the UI for a long time.  The explicit Run forecast
+    # action below is the default path and shows progress while it fits.
+    _auto_refresh_enabled = (
+        bool(getattr(settings, "auto_refresh_on_load", False))
+        and "PYTEST_CURRENT_TEST" not in _os.environ
+    )
+    if _auto_refresh_enabled and needs_refresh:
         guard_key = f"_vol_auto_{data_end.value}_{settings.config_hash()}"
-        if needs_refresh and not st.session_state.get(guard_key):
+        if not st.session_state.get(guard_key):
             st.session_state[guard_key] = True
             try:
                 from src.volatility.registry import available_models
@@ -8247,7 +8255,6 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
                         model_ids=list(available_models(settings)),
                         write_ledger=True,
                     )
-                st.cache_data.clear()
                 st.rerun()
             except Exception as exc:  # noqa: BLE001 - show stale data, don't block page
                 # Allow a retry on the next rerun instead of pinning the page
@@ -8279,16 +8286,20 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
         _fmt_ts_short(data_end) if data_end is not None else "N/A",
         help="Last closed candle loaded in the sidebar.",
     )
-    if data_end is not None and (latest_origin is None or data_end > latest_origin):
+    if needs_refresh:
         lag = (
             "no forecast origin yet"
             if latest_origin is None
             else f"{(data_end - latest_origin) / pd.Timedelta(minutes=settings.bar_minutes):,.0f} bars behind"
         )
+        auto_note = (
+            "Auto-refresh on page load is enabled in config and may take a while."
+            if _auto_refresh_enabled
+            else "Open section E and choose Run forecast to update it explicitly."
+        )
         st.caption(
-            f"Volatility ledger is {lag}. Auto-refresh issues a new forecast at "
-            "the last closed candle; if it fails, the error is shown above and "
-            "the last stored ledger remains visible."
+            f"Volatility ledger is {lag}. {auto_note} "
+            "The last stored ledger remains readable in the meantime."
         )
     st.caption(
         f"Ledger `{settings.ledger_path()}` is append-only; outcomes live in "
@@ -8339,12 +8350,15 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
     # Placed first for usability: the rest of the page describes, this block produces.
     with st.expander(
         "E. Run forecast or walk-forward evaluation",
-        expanded=ledger_rows == 0,
+        expanded=ledger_rows == 0 or needs_refresh,
     ):
         st.caption(
             "Both actions append to the ledger and never overwrite an existing forecast. "
             "Each run receives a new experiment id; artifact files are written under "
-            f"`{settings.experiments_dir()}` only when the checkbox below is on."
+            f"`{settings.experiments_dir()}` only when the checkbox below is on. "
+            "A single latest-candle forecast fits on a trailing window of "
+            f"{int(getattr(settings, 'auto_refresh_window_bars', 15000)):,} bars by default "
+            "(`runtime.auto_refresh_window_bars`) so it stays responsive."
         )
         if frame is None or frame.empty:
             st.warning("No OHLCV data is loaded, so no model can be fitted. Load data in the sidebar first.")
@@ -8375,6 +8389,10 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
         refit_every = int(refit_every) if refit_every else forecast_every
         max_origins = int(settings.walk_forward.get("max_origins", 400))
         available_bars = 0 if frame is None else len(frame)
+        if action.startswith("Forecast"):
+            latest_window = int(getattr(settings, "auto_refresh_window_bars", 15000) or 0)
+            if latest_window > 0 and available_bars > 0:
+                window_bars = min(available_bars, latest_window)
         if action.startswith("Walk-forward"):
             choices: List[tuple] = []
             for label, bars in (
@@ -9217,32 +9235,6 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
         st.json(snap.to_dict())
     except Exception as exc:
         st.warning(f"Structured snapshot unavailable: {type(exc).__name__}: {exc}")
-
-    # ---- E. run controls / explicit actions ----------------------------------
-    st.subheader("E. Run walk-forward (explicit, causal, append-only)")
-    st.caption("Runs are explicit actions. They append new forecast rows; existing history is never rewritten. Failed models are recorded, not fabricated.")
-    rc1, rc2, rc3, rc4 = st.columns(4)
-    forecast_every = int(rc1.number_input("Forecast every N bars", min_value=1, max_value=96, value=int(settings.walk_forward.get("forecast_every_bars", 4)), key="vf_run_every"))
-    refit_every = int(rc2.number_input("Refit every N bars", min_value=1, max_value=5000, value=int(settings.walk_forward.get("refit_every_bars", 96)), key="vf_refit_every"))
-    max_origins = int(rc3.number_input("Max origins (0=all)", min_value=0, max_value=50000, value=int(settings.walk_forward.get("max_origins", 0) or 0), key="vf_max_origins"))
-    overwrite_exp = rc4.checkbox("Overwrite same experiment dir only", value=False, key="vf_overwrite_exp")
-    if st.button("Run volatility walk-forward", key="vf_run_btn", type="primary"):
-        if frame is None or frame.empty:
-            st.error("Load candles before running.")
-        else:
-            from src.volatility.walk_forward import run_walk_forward
-            from src.volatility.artifacts import write_experiment
-            run_settings = _volatility_run_settings(settings, forecast_every=forecast_every, refit_every=refit_every, max_origins=max_origins)
-            prog = st.progress(0.0, text="Starting walk-forward...")
-            try:
-                result = run_walk_forward(frame, cfg=get_config(), settings=run_settings, progress=lambda f, msg: prog.progress(max(0.0,min(1.0,float(f))), text=str(msg)))
-                exp_dir = write_experiment(result, run_settings, get_config(), overwrite=bool(overwrite_exp))
-                st.session_state["_vol_flash"] = f"Volatility walk-forward complete: {result.metadata.get('n_forecasts',0):,} forecasts, {result.metadata.get('n_evaluations',0):,} matured evaluations. Artifacts: {exp_dir.name}"
-                st.cache_data.clear()
-                st.rerun()
-            except Exception as exc:
-                st.session_state["_vol_failure_flash"] = f"Volatility run failed: {type(exc).__name__}: {exc}"
-                st.rerun()
 
     # ---- artifacts -----------------------------------------------------------
     st.subheader("Experiment artifacts")

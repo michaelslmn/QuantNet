@@ -152,6 +152,10 @@ def test_model_labels(vol_settings):
     assert model_label("har_rv_regime").startswith("HAR-RV")
 
 
+def test_latest_candle_auto_refresh_is_off_by_default(vol_settings):
+    assert vol_settings.auto_refresh_on_load is False
+
+
 def test_artifacts_directory_can_be_redirected_without_changing_the_hash(tmp_path, monkeypatch):
     cfg = _test_config(tmp_path, monkeypatch)
     monkeypatch.setenv("QUANTNET_VOLATILITY_DIR", str(tmp_path / "one"))
@@ -570,6 +574,43 @@ def test_single_origin_forecast_is_immature_for_long_horizons(ohlcv, vol_setting
     assert result.evaluations.empty
     assert result.metadata["n_immature"] == len(result.forecasts)
     assert result.metrics.empty
+
+
+def test_auxiliary_forecasts_are_reused_across_models(ohlcv, tmp_path, monkeypatch):
+    """Auxiliary targets depend on origin/horizon, not model: fit once, share."""
+    import src.volatility.walk_forward as wf_module
+
+    cfg = _test_config(
+        tmp_path,
+        monkeypatch,
+        **{
+            "direction.enabled": False,
+            "spike.enabled": False,
+            "contraction.enabled": False,
+            "regime_classification.enabled": False,
+        },
+    )
+    settings = settings_from_config(cfg)
+    calls = []
+    original = wf_module._auxiliary_forecasts_for_origin
+
+    def counted(**kwargs):
+        calls.append((int(kwargs["origin_idx"]), int(kwargs["horizon_bars"])))
+        return original(**kwargs)
+
+    monkeypatch.setattr(wf_module, "_auxiliary_forecasts_for_origin", counted)
+    frame = ohlcv.iloc[-1200:]
+    result = forecast_latest(
+        frame,
+        settings,
+        cfg=cfg,
+        model_ids=["historical", "rolling_std", "har_rv"],
+        write_ledger=False,
+    )
+    expected = {(len(frame) - 1, int(h)) for h in settings.horizon_bars.values()}
+    assert len(result.forecasts) == 3 * len(settings.horizons)
+    assert len(calls) == len(expected)
+    assert set(calls) == expected
 
 
 def test_regime_burnin_failure_is_isolated_to_the_regime_model(ohlcv, tmp_path, monkeypatch):
