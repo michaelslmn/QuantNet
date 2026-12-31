@@ -63,7 +63,7 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy pandas scipy scikit-learn hmmlearn PyYAML pyarrow requests
+          python -m pip install numpy pandas scipy scikit-learn hmmlearn PyYAML pyarrow requests arch
 
       - name: Fetch, validate and stage latest Binance futures candles
         if: steps.gate.outputs.skip != 'true'
@@ -91,6 +91,31 @@ jobs:
             git push
             echo "Dataset commit pushed: $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Refresh latest volatility forecast ledger
+        if: steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python scripts/update_volatility_forecast.py --data data/sincestart.parquet | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Persist volatility forecast ledger
+        if: steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in outputs/volatility_forecast/ledger.parquet outputs/volatility_forecast/ledger.meta.json outputs/volatility_forecast/evaluations.parquet; do
+            if [ -f "$f" ]; then git add -f "$f"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "Volatility ledger unchanged; nothing to commit." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git commit -m "chore: update latest volatility forecast ledger"
+          git pull --rebase origin main
+          git push
 
       - name: Evaluate signals and notify Telegram when all 3 agree
         if: steps.gate.outputs.skip != 'true'

@@ -655,7 +655,12 @@ starts a fit: a latest-candle forecast fits on the trailing interactive window
 auto-refresh is disabled by default (`runtime.auto_refresh_on_load: false`) because
 fitting all models while opening the page blocks the UI. Auxiliary
 direction/spike/contraction/regime-class fits are computed once per origin and horizon
-and shared across variance models rather than refitted once per model.
+and shared across variance models rather than refitted once per model. Because Streamlit
+Cloud resets its filesystem on each hourly redeploy, the durable ledger
+(`outputs/volatility_forecast/ledger.parquet` and `ledger.meta.json`) is committed to the
+repository and refreshed hourly by the data workflow via
+`scripts/update_volatility_forecast.py`; the page opens instantly from that ledger while
+explicit runs append to it.
 
 From the shell, for a reproducible experiment with the same code path:
 

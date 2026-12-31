@@ -42,6 +42,15 @@ outputs/signals/*
 !outputs/signals/state.json
 !outputs/signals/history.jsonl
 
+# ---- Volatility Forecast ledger (committed by update-data.yml) ----
+# Streamlit Cloud's filesystem resets on each hourly redeploy, so the durable
+# ledger is committed and refreshed hourly by scripts/update_volatility_forecast.py.
+!outputs/volatility_forecast/
+outputs/volatility_forecast/*
+!outputs/volatility_forecast/ledger.parquet
+!outputs/volatility_forecast/ledger.meta.json
+!outputs/volatility_forecast/evaluations.parquet
+
 # ---- Secrets / local overrides ----
 .env
 config/local.yaml
