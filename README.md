@@ -584,7 +584,11 @@ Horizons are defined once in `config/default.yaml` and every table labels them:
 the primary research horizon**. The page defaults to it.
 
 Because the target is a *sum of squared returns*, it is a variance forecast. No sign, no
-expected return, no position is implied anywhere in the code or the UI.
+expected return, no position is implied anywhere in the code or the UI. Every table that
+shows `h-bar vol` also shows `h-bar move ($)` beside it: the one-sigma expected move in
+quote currency, computed as `h-bar vol` multiplied by the close at the forecast's origin
+(e.g. 1.8% on a $50,000 bar -> about $900). Historical origins are priced at their own
+origin close, never at the latest price.
 
 ### Models
 

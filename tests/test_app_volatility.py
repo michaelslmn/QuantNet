@@ -301,6 +301,7 @@ def test_timeline_overlay_shows_the_latest_forecast_per_model(populated_dir):
         "origin (UTC)",
         "forecast vol (ann.)",
         "h-bar vol",
+        "h-bar move ($)",
         "realised vol (ann.)",
         "regime at origin",
         "origin age (h)",
@@ -308,6 +309,9 @@ def test_timeline_overlay_shows_the_latest_forecast_per_model(populated_dir):
         "version",
         "config",
     }, list(snapshot.columns)
+    assert snapshot["h-bar move ($)"].str.fullmatch(r"\$[\d,]+\.\d{2}").all(), list(
+        snapshot["h-bar move ($)"]
+    )
     # The default model selection is historical + HAR-RV, and one row each.
     assert len(snapshot) == 2, snapshot
     assert snapshot["model"].nunique() == len(snapshot)

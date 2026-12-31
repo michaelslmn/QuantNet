@@ -3439,6 +3439,60 @@ def _fmt_num(value: Any, digits: int = 4) -> str:
     return "N/A" if out is None else f"{out:.{digits}f}"
 
 
+def _fmt_price_moves(
+    frame: Optional[pd.DataFrame],
+    origins: Sequence[Any],
+    vol_fractions: Sequence[Any],
+) -> List[str]:
+    """Format the one-sigma h-bar move in quote currency at the forecast origin.
+
+    ``h-bar vol`` is a fraction of price (e.g. 0.0186 = 1.86%), so multiplying by the
+    close at that forecast's origin gives the dollar move the reader would trade
+    against.  Returns ``N/A`` when either the origin price or volatility is unavailable;
+    no current/future price is substituted for a historical origin.
+    """
+    origins_list = list(origins)
+    vols_list = list(vol_fractions)
+    n = min(len(origins_list), len(vols_list))
+    if n == 0:
+        return []
+    if frame is None or frame.empty or "close" not in frame.columns:
+        return ["N/A"] * n
+    close = pd.to_numeric(frame["close"], errors="coerce")
+    idx = pd.DatetimeIndex(pd.to_datetime(close.index, utc=True))
+    if not idx.is_monotonic_increasing:
+        order = np.argsort(idx.asi8)
+        idx = idx[order]
+        close = close.iloc[order]
+    prices = close.to_numpy(dtype=float)
+    out: List[str] = []
+    for origin, vol in zip(origins_list[:n], vols_list[:n]):
+        width = _opt_float(vol)
+        if width is None:
+            out.append("N/A")
+            continue
+        try:
+            ts = pd.Timestamp(origin)
+            if pd.isna(ts):
+                out.append("N/A")
+                continue
+            if ts.tzinfo is None:
+                ts = ts.tz_localize("UTC")
+            else:
+                ts = ts.tz_convert("UTC")
+            pos = int(idx.searchsorted(ts, side="right")) - 1
+        except Exception:  # noqa: BLE001 - display fallback
+            out.append("N/A")
+            continue
+        if pos < 0 or pos >= len(prices) or not np.isfinite(prices[pos]):
+            out.append("N/A")
+            continue
+        out.append(f"${prices[pos] * width:,.2f}")
+    if len(out) < n:
+        out.extend(["N/A"] * (n - len(out)))
+    return out
+
+
 def _fmt_ts_short(value: Any) -> str:
     if value is None or (isinstance(value, float) and not np.isfinite(value)):
         return "N/A"
@@ -3770,6 +3824,9 @@ def volatility_overlay(
                     "origin (UTC)": overview["origin"].map(_fmt_ts_short),
                     "forecast vol (ann.)": overview["forecast_vol_annualized"].map(_fmt_pct),
                     "h-bar vol": overview["forecast_vol"].map(lambda value: _fmt_pct(value, 3)),
+                    "h-bar move ($)": _fmt_price_moves(
+                        ohlcv, overview["origin"], overview["forecast_vol"]
+                    ),
                     "realised vol (ann.)": overview["realized_vol_annualized"].map(_fmt_pct),
                     "regime at origin": overview["regime"].fillna("—"),
                     "origin age (h)": [
@@ -3785,7 +3842,9 @@ def volatility_overlay(
         )
         st.caption(
             "One row per selected model, read from the ledger exactly as issued — nothing "
-            "is recomputed here. `realised vol` is the matured outcome of that forecast, "
+            "is recomputed here. `h-bar move ($)` is the one-sigma expected move at the "
+            "forecast origin's close (h-bar vol × close then), e.g. 1.8% on a $50,000 bar "
+            "is about $900. `realised vol` is the matured outcome of that forecast, "
             "not current volatility, so it is N/A until the horizon matures."
         )
         if pd.Timestamp(overview["origin"].max()) < pd.Timestamp(lo):
@@ -8597,6 +8656,9 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
                     "origin (UTC)": overview["origin"].map(_fmt_ts_short),
                     "forecast vol (ann.)": overview["forecast_vol_annualized"].map(_fmt_pct),
                     "h-bar vol": overview["forecast_vol"].map(lambda value: _fmt_pct(value, 3)),
+                    "h-bar move ($)": _fmt_price_moves(
+                        frame, overview["origin"], overview["forecast_vol"]
+                    ),
                     "vol regime": overview.get("vol_regime_class", pd.Series([None]*len(overview))).fillna("N/A"),
                     "P(up/down/flat)": [
                         "/".join([_fmt_pct(overview.get(c, pd.Series([np.nan]*len(overview))).iloc[k], 2) for c in ["p_up","p_down","p_flat"]])
@@ -8618,6 +8680,11 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
                 }
             )
             st.dataframe(display, hide_index=True, width="stretch")
+            st.caption(
+                "`h-bar move ($)` is the one-sigma expected move in quote currency at "
+                "that forecast's origin close (h-bar vol × close then), e.g. 1.8% on a "
+                "$50,000 bar is about $900. It is the expected magnitude, not direction."
+            )
             latest = overview["origin"].max()
             if data_end is not None and latest is not None:
                 age_hours = (data_end - pd.Timestamp(latest)) / pd.Timedelta(hours=1)
@@ -8773,12 +8840,19 @@ def page_volatility_forecast(ctx: Dict[str, Any]) -> None:
                     "matures (UTC)": points["maturity_timestamp"].map(_fmt_ts_short),
                     "forecast vol (ann.)": points["forecast_volatility_annualized"].map(_fmt_pct),
                     "h-bar vol": points["forecast_volatility"].map(lambda value: _fmt_pct(value, 3)),
+                    "h-bar move ($)": _fmt_price_moves(
+                        frame, points["origin_timestamp"], points["forecast_volatility"]
+                    ),
                     "realised vol (ann.)": points["realized_volatility_annualized"].map(_fmt_pct),
                     "QLIKE": points["qlike_loss"].map(lambda value: _fmt_num(value, 4)),
                     "outcome": points["outcome_status"].fillna("immature"),
                 }
             )
             st.dataframe(table.tail(20), hide_index=True, width="stretch")
+            st.caption(
+                "`h-bar move ($)` is the one-sigma expected move at the forecast origin's "
+                "close (h-bar vol × close then), not a direction or a guarantee."
+            )
             st.download_button(
                 "Download this model's forecasts (CSV)",
                 data=points.to_csv(index=False).encode("utf-8"),

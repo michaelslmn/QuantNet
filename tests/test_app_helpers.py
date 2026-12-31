@@ -32,6 +32,26 @@ def app():
     return module
 
 
+def test_price_move_is_hbar_vol_times_origin_close(app):
+    idx = pd.to_datetime(["2026-01-01 00:00:00", "2026-01-01 00:15:00"], utc=True)
+    frame = pd.DataFrame({"close": [40000.0, 50000.0]}, index=idx)
+    out = app._fmt_price_moves(frame, [idx[0], idx[1]], [0.018, 0.02])
+    assert out == ["$720.00", "$1,000.00"]
+
+
+def test_price_move_never_uses_a_future_or_missing_price(app):
+    idx = pd.to_datetime(["2026-01-01 00:15:00"], utc=True)
+    frame = pd.DataFrame({"close": [50000.0]}, index=idx)
+    # An origin before the first candle, or with undefined volatility, is N/A rather
+    # than silently priced off the latest candle.
+    out = app._fmt_price_moves(
+        frame,
+        [pd.Timestamp("2026-01-01 00:00:00", tz="UTC"), idx[0], idx[0]],
+        [0.018, float("nan"), 0.018],
+    )
+    assert out == ["N/A", "N/A", "$900.00"]
+
+
 def test_iso_string_keeps_date_time_and_zone(app):
     assert app.fmt_ts("2025-02-20 15:45:00+00:00") == "2025-02-20 15:45:00 UTC"
 
