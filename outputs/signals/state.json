@@ -1,28 +1,321 @@
 {
   "last_agreement": {
-    "all_agree": false,
-    "as_of": "2027-01-01 06:45:00+00:00",
-    "direction": null,
-    "signature": null
+    "all_agree": true,
+    "as_of": "2027-01-01 07:45:00+00:00",
+    "direction": "BULL",
+    "signature": "BULL"
   },
-  "last_checked": "2027-01-01T07:00:57.912100+00:00",
+  "last_checked": "2027-01-01T08:01:23.652150+00:00",
   "last_data": {
     "path": "/home/runner/work/QuantNet/QuantNet/data/sincestart.parquet",
     "rows_written": 0,
     "source": "skipped (--no-download)"
   },
+  "last_liquidity": {
+    "available": true,
+    "book": {
+      "ask_levels": 1000,
+      "ask_notional": 31942410.2466,
+      "ask_qty": 645.5889999999999,
+      "bid_levels": 1000,
+      "bid_notional": 59043542.177600004,
+      "bid_qty": 1196.973,
+      "depth_bps": 25.0,
+      "imbalance": 0.2978606170395132,
+      "imbalance_top20": 0.5775823520643911,
+      "last_update_id": 12599634625138,
+      "total_ask_notional": 31942410.2466,
+      "total_bid_notional": 59043542.177600004
+    },
+    "captured_at": "2027-01-01T08:01:23.699834+00:00",
+    "derivatives": {
+      "funding_rate": 6.06e-06,
+      "mark_price": 49409.00358915,
+      "open_interest": 115861.544,
+      "open_interest_time": "2027-01-01T08:01:20.872000+00:00"
+    },
+    "errors": [],
+    "exchange": "binance_usd_m_futures",
+    "flow": {
+      "buy_notional": 28768358.0353,
+      "buy_sell_ratio": 1.3300727712637659,
+      "coverage_seconds": 900.35,
+      "large_buy_count": 56,
+      "large_buy_notional": 13332426.434700001,
+      "large_net_notional": 4246069.814700002,
+      "large_sell_count": 51,
+      "large_sell_notional": 9086356.62,
+      "large_threshold_usdt": 100000.0,
+      "large_trade_count": 107,
+      "largest_prints": [
+        {
+          "event_time": "2027-01-01T08:00:00.292000+00:00",
+          "notional_usdt": 1612071.9780000001,
+          "price": 49394.0,
+          "qty": 32.637,
+          "side": "buy"
+        },
+        {
+          "event_time": "2027-01-01T07:56:10.621000+00:00",
+          "notional_usdt": 785571.585,
+          "price": 49435.0,
+          "qty": 15.891,
+          "side": "sell"
+        },
+        {
+          "event_time": "2027-01-01T07:55:05.220000+00:00",
+          "notional_usdt": 675731.5551,
+          "price": 49428.1,
+          "qty": 13.671,
+          "side": "buy"
+        },
+        {
+          "event_time": "2027-01-01T07:55:58.018000+00:00",
+          "notional_usdt": 661054.025,
+          "price": 49424.6,
+          "qty": 13.375,
+          "side": "buy"
+        },
+        {
+          "event_time": "2027-01-01T07:53:44.854000+00:00",
+          "notional_usdt": 450019.424,
+          "price": 49398.4,
+          "qty": 9.11,
+          "side": "buy"
+        }
+      ],
+      "net_taker_notional": 7139197.092500001,
+      "sell_notional": 21629160.9428,
+      "trade_count": 6643,
+      "window_end": "2027-01-01T08:01:24.230000+00:00",
+      "window_start": "2027-01-01T07:46:23.880000+00:00"
+    },
+    "index_price": 49432.96488372,
+    "liquidations": null,
+    "mark_price": 49409.00358915,
+    "mid_price": 49409.649999999994,
+    "options": {
+      "flow_window_minutes": 15,
+      "large_trade_min_usdt": 100000,
+      "stop_buffer_pct": 0.1
+    },
+    "order_blocks": {
+      "demand": [
+        {
+          "center": 49409.600000000006,
+          "distance_pct": 0.00010119480707844405,
+          "high": 49409.6,
+          "levels": 1,
+          "low": 49409.6,
+          "notional_usdt": 372647.2032,
+          "qty": 7.542,
+          "side": "bid"
+        },
+        {
+          "center": 49379.4,
+          "distance_pct": 0.06122285828778939,
+          "high": 49379.4,
+          "levels": 1,
+          "low": 49379.4,
+          "notional_usdt": 364222.45440000005,
+          "qty": 7.376,
+          "side": "bid"
+        },
+        {
+          "center": 49347.4,
+          "distance_pct": 0.12598753482364827,
+          "high": 49347.4,
+          "levels": 1,
+          "low": 49347.4,
+          "notional_usdt": 449998.94060000003,
+          "qty": 9.119,
+          "side": "bid"
+        },
+        {
+          "center": 49310.0,
+          "distance_pct": 0.2016812505249363,
+          "high": 49310.0,
+          "levels": 1,
+          "low": 49310.0,
+          "notional_usdt": 19760292.16,
+          "qty": 400.736,
+          "side": "bid"
+        }
+      ],
+      "supply": [
+        {
+          "center": 49450.0,
+          "distance_pct": 0.08166420931944636,
+          "high": 49450.0,
+          "levels": 1,
+          "low": 49450.0,
+          "notional_usdt": 1167415.6,
+          "qty": 23.608,
+          "side": "ask"
+        },
+        {
+          "center": 49500.0,
+          "distance_pct": 0.1828590164067259,
+          "high": 49500.0,
+          "levels": 1,
+          "low": 49500.0,
+          "notional_usdt": 3908519.9999999995,
+          "qty": 78.96,
+          "side": "ask"
+        }
+      ]
+    },
+    "source": "binance_usd_m_rest",
+    "spread_bps": 0.02023896141716139,
+    "symbol": "BTCUSDT",
+    "walls": {
+      "ask": [
+        {
+          "center": 49500.0,
+          "distance_pct": 0.1828590164067259,
+          "high": 49500.0,
+          "levels": 1,
+          "low": 49500.0,
+          "notional_usdt": 3908519.9999999995,
+          "qty": 78.96,
+          "side": "ask"
+        },
+        {
+          "center": 49450.0,
+          "distance_pct": 0.08166420931944636,
+          "high": 49450.0,
+          "levels": 1,
+          "low": 49450.0,
+          "notional_usdt": 1167415.6,
+          "qty": 23.608,
+          "side": "ask"
+        }
+      ],
+      "bid": [
+        {
+          "center": 49310.0,
+          "distance_pct": 0.2016812505249363,
+          "high": 49310.0,
+          "levels": 1,
+          "low": 49310.0,
+          "notional_usdt": 19760292.16,
+          "qty": 400.736,
+          "side": "bid"
+        },
+        {
+          "center": 49347.4,
+          "distance_pct": 0.12598753482364827,
+          "high": 49347.4,
+          "levels": 1,
+          "low": 49347.4,
+          "notional_usdt": 449998.94060000003,
+          "qty": 9.119,
+          "side": "bid"
+        },
+        {
+          "center": 49409.600000000006,
+          "distance_pct": 0.00010119480707844405,
+          "high": 49409.6,
+          "levels": 1,
+          "low": 49409.6,
+          "notional_usdt": 372647.2032,
+          "qty": 7.542,
+          "side": "bid"
+        },
+        {
+          "center": 49379.4,
+          "distance_pct": 0.06122285828778939,
+          "high": 49379.4,
+          "levels": 1,
+          "low": 49379.4,
+          "notional_usdt": 364222.45440000005,
+          "qty": 7.376,
+          "side": "bid"
+        }
+      ]
+    }
+  },
   "last_notified": {
-    "as_of": "2027-01-01 05:45:00+00:00",
+    "as_of": "2027-01-01 07:45:00+00:00",
     "channel": "telegram",
-    "checked_at": "2027-01-01T06:01:17.358237+00:00",
-    "direction": "BEAR",
+    "checked_at": "2027-01-01T08:01:23.652150+00:00",
+    "direction": "BULL",
     "sent": true,
-    "signature": "BEAR",
+    "signature": "BULL",
     "status": "sent"
   },
+  "last_trade_setup": {
+    "action": "ENTER_LONG",
+    "candidate_stop_losses": [
+      {
+        "side": "below_demand",
+        "stop_price": 49330.0206,
+        "zone": {
+          "center": 49379.4,
+          "distance_pct": 0.06122285828778939,
+          "high": 49379.4,
+          "levels": 1,
+          "low": 49379.4,
+          "notional_usdt": 364222.45440000005,
+          "qty": 7.376,
+          "side": "bid"
+        }
+      },
+      {
+        "side": "below_demand",
+        "stop_price": 49298.0526,
+        "zone": {
+          "center": 49347.4,
+          "distance_pct": 0.12598753482364827,
+          "high": 49347.4,
+          "levels": 1,
+          "low": 49347.4,
+          "notional_usdt": 449998.94060000003,
+          "qty": 9.119,
+          "side": "bid"
+        }
+      },
+      {
+        "side": "below_demand",
+        "stop_price": 49260.69,
+        "zone": {
+          "center": 49310.0,
+          "distance_pct": 0.2016812505249363,
+          "high": 49310.0,
+          "levels": 1,
+          "low": 49310.0,
+          "notional_usdt": 19760292.16,
+          "qty": 400.736,
+          "side": "bid"
+        }
+      }
+    ],
+    "direction": "BULL",
+    "entry_reference": 49391.6,
+    "forecast_volatility": 0.008944655632725645,
+    "horizon": "6h",
+    "risk_reward_ratio": 7.174328641548402,
+    "stop_loss": {
+      "buffer_pct": 0.1,
+      "price": 49330.0206,
+      "side": "below_demand",
+      "zone": {
+        "center": 49379.4,
+        "distance_pct": 0.06122285828778939,
+        "high": 49379.4,
+        "levels": 1,
+        "low": 49379.4,
+        "notional_usdt": 364222.45440000005,
+        "qty": 7.376,
+        "side": "bid"
+      }
+    },
+    "take_profit": 49833.39085314933,
+    "take_profit_distance": 441.79085314933195
+  },
   "telegram": {
-    "enabled": false,
-    "last_status": "not_due"
+    "enabled": true,
+    "last_status": "sent"
   },
   "version": 1
 }
