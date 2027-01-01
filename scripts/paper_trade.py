@@ -12,6 +12,9 @@ Trading rules enforced here:
 * stop loss beyond the nearest opposite-side order-block zone + 0.10% buffer;
 * optional holding-time limit via ``max_hold_hours`` (disabled by default, so
   positions remain open until TP/SL or manual close);
+* enter only when the live mark is within ``max_order_block_distance_pct``
+  (default 1.0%) of the relevant order block (supply for shorts, demand for
+  longs); a mark inside the zone counts as distance 0;
 * skip when there is no liquidity zone or risk/reward < 1.0;
 * default 25% of current account equity as initial margin at 25x isolated
   leverage, recalculated before every new trade.
@@ -56,6 +59,7 @@ DEFAULT_PAPER_CONFIG: Dict[str, Any] = {
     "margin_type": "ISOLATED",
     "max_hold_hours": None,
     "min_risk_reward": 1.0,
+    "max_order_block_distance_pct": 1.0,
     "max_signal_age_minutes": 90.0,
     "take_profit_vol_multiple": 1.0,
     "required_horizon": "6h",
@@ -292,6 +296,12 @@ def _paper_config(
     if min_rr is None or min_rr < 0:
         raise ValueError("paper_trading.min_risk_reward must be non-negative")
     out["min_risk_reward"] = min_rr
+    max_ob_distance = _finite_float(merged.get("max_order_block_distance_pct", 1.0))
+    if max_ob_distance is None or max_ob_distance <= 0:
+        raise ValueError(
+            "paper_trading.max_order_block_distance_pct must be positive"
+        )
+    out["max_order_block_distance_pct"] = max_ob_distance
     max_age = _finite_float(merged["max_signal_age_minutes"])
     if max_age is None or max_age <= 0:
         raise ValueError("paper_trading.max_signal_age_minutes must be positive")
@@ -547,6 +557,18 @@ class SignalPlan:
     zone: Dict[str, Any]
     reference_price: float
     bracket: Bracket
+    order_block_distance_pct: float = 0.0
+
+
+def _order_block_distance_pct(mark: float, zone_low: float, zone_high: float) -> float:
+    """Distance from ``mark`` to the nearest edge of a price zone, in percent.
+
+    A mark inside the zone has zero distance.
+    """
+    if zone_low <= mark <= zone_high:
+        return 0.0
+    nearest_edge = zone_low if mark < zone_low else zone_high
+    return abs(mark - nearest_edge) / mark * 100.0
 
 
 def evaluate_signal(
@@ -559,6 +581,7 @@ def evaluate_signal(
     min_risk_reward: float,
     vol_multiple: float,
     required_horizon: str = "6h",
+    max_order_block_distance_pct: float = 1.0,
 ) -> Tuple[Optional[SignalPlan], Optional[str]]:
     if signal.all_agree is not True:
         return None, "no_agreement"
@@ -629,6 +652,10 @@ def evaluate_signal(
     )
     if bracket is None:
         return None, reason
+    ob_distance = _order_block_distance_pct(float(mark), float(zone_low), float(zone_high))
+    max_ob_distance = _finite_float(max_order_block_distance_pct)
+    if max_ob_distance is not None and ob_distance > max_ob_distance + 1e-9:
+        return None, "order_block_too_far"
     if bracket.risk_reward < float(min_risk_reward) - 1e-9:
         return None, "rr_below_min"
     return (
@@ -645,6 +672,7 @@ def evaluate_signal(
             zone=dict(zone),
             reference_price=float(mark),
             bracket=bracket,
+            order_block_distance_pct=ob_distance,
         ),
         None,
     )
@@ -1655,6 +1683,7 @@ def _enter_from_signal(
         min_risk_reward=pcfg["min_risk_reward"],
         vol_multiple=pcfg["take_profit_vol_multiple"],
         required_horizon=pcfg["required_horizon"],
+        max_order_block_distance_pct=pcfg["max_order_block_distance_pct"],
     )
     if plan is None:
         if signal.signal_id is not None:
@@ -1826,7 +1855,7 @@ def _enter_from_signal(
             fill_price = mark_price
     _log_line(
         f"Entry filled: {plan.side} {filled_qty} {symbol} @ {fill_price:.2f} "
-        f"(signal {signal.signal_id})",
+        f"(signal {signal.signal_id}; OB distance {plan.order_block_distance_pct:.3f}%)",
         log,
     )
     side_name = "LONG" if plan.side == "BUY" else "SHORT"
@@ -2289,6 +2318,7 @@ def preview_signal(
         min_risk_reward=pcfg["min_risk_reward"],
         vol_multiple=pcfg["take_profit_vol_multiple"],
         required_horizon=pcfg["required_horizon"],
+        max_order_block_distance_pct=pcfg["max_order_block_distance_pct"],
     )
     _log_line(
         f"Dry-run signal {signal.signal_id}: action={signal.action} "
@@ -2317,7 +2347,8 @@ def preview_signal(
         f"TP {plan.bracket.take_profit} SL {plan.bracket.stop_loss} "
         f"R:R {plan.bracket.risk_reward:.2f} "
         f"vol {plan.forecast_volatility * 100:.3f}% ({plan.horizon}) "
-        f"zone {plan.zone_low:.2f}-{plan.zone_high:.2f}",
+        f"zone {plan.zone_low:.2f}-{plan.zone_high:.2f} "
+        f"OB distance {plan.order_block_distance_pct:.3f}%",
         log,
     )
     if sizing is None:

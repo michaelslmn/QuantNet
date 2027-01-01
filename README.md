@@ -795,6 +795,12 @@ default) — never the real-money endpoints. The bot enforces the fixed trade ru
   break of the prior 25-bar high/low, stay active until price closes beyond their
   far edge, and are computed from the same 15m OHLCV used by the signal models.
   Live order-book walls remain a fallback when candle order blocks are unavailable;
+- enter only when the live market price is close to the relevant order block:
+  for `BEAR`/short entries the mark must be within `max_order_block_distance_pct`
+  (default `1.0%`) of the supply block, and for `BULL`/long entries within the
+  same distance of the demand block; a mark already inside the zone counts as
+  `0%` distance. If the mark is farther than this, the bot skips with
+  `order_block_too_far`;
 - skip if there is no valid order-block zone or the recomputed live `R:R < 1.0`
   (the R:R is recomputed from the actual entry mark/fill; the signal-time
   reference R:R is informational only);

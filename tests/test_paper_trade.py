@@ -130,6 +130,7 @@ def _cfg(**overrides):
         "margin_type": "ISOLATED",
         "max_hold_hours": None,
         "min_risk_reward": 1.0,
+        "max_order_block_distance_pct": 1.0,
         "max_signal_age_minutes": 90.0,
         "take_profit_vol_multiple": 1.0,
         "required_horizon": "6h",
@@ -448,6 +449,7 @@ def test_default_config_uses_25_percent_equity_and_25x(paper):
     assert pcfg["margin_pct"] == pytest.approx(25.0)
     assert pcfg["margin_usdt"] is None
     assert pcfg["leverage"] == 25
+    assert pcfg["max_order_block_distance_pct"] == pytest.approx(1.0)
 
 
 def test_paper_config_percent_and_fixed_overrides(paper):
@@ -622,11 +624,9 @@ def test_evaluate_signal_ignores_stale_setup_rr_and_uses_live_mark(paper, filter
 
 
 def test_evaluate_signal_recomputes_rr_at_mark(paper, filters, tmp_path):
-    # Signal was valid near its reference, but by entry the stop is far enough
-    # that risk exceeds reward. setup_rr is left None so the bracket itself is tested.
-    signal_path = _make_signal_state(
-        tmp_path, zone_low=48_000.0, zone_high=48_200.0, setup_rr=None
-    )
+    # Signal was valid near its reference, but a low forecast volatility makes
+    # the reward smaller than the risk even while the mark is close to the zone.
+    signal_path = _make_signal_state(tmp_path, forecast_vol=0.005, setup_rr=None)
     signal = paper.load_signal(signal_path)
     plan, reason = paper.evaluate_signal(
         signal,
@@ -638,6 +638,97 @@ def test_evaluate_signal_recomputes_rr_at_mark(paper, filters, tmp_path):
         vol_multiple=1.0,
     )
     assert plan is None and reason == "rr_below_min"
+
+
+def test_evaluate_signal_requires_price_close_to_order_block(paper, filters, tmp_path):
+    now_ms = _now_ms(paper)
+    # Long demand block 49,500-49,700; mark 50,000 is 0.6% above it -> allowed.
+    signal = paper.load_signal(_make_signal_state(tmp_path / "long_ok"))
+    plan, reason = paper.evaluate_signal(
+        signal,
+        mark_price=50_000.0,
+        now_ms=now_ms,
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+    )
+    assert reason is None and plan is not None
+    assert plan.order_block_distance_pct == pytest.approx(0.6)
+
+    # Same demand block, mark 50,500 is 1.58% above it -> blocked.
+    plan, reason = paper.evaluate_signal(
+        signal,
+        mark_price=50_500.0,
+        now_ms=now_ms,
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+    )
+    assert plan is None and reason == "order_block_too_far"
+
+    # A mark inside the zone counts as zero distance.
+    plan, reason = paper.evaluate_signal(
+        signal,
+        mark_price=49_600.0,
+        now_ms=now_ms,
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+    )
+    assert reason is None and plan is not None
+    assert plan.order_block_distance_pct == pytest.approx(0.0)
+
+    # Custom tighter threshold blocks the 0.6% distance.
+    plan, reason = paper.evaluate_signal(
+        signal,
+        mark_price=50_000.0,
+        now_ms=now_ms,
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+        max_order_block_distance_pct=0.5,
+    )
+    assert plan is None and reason == "order_block_too_far"
+
+    # Bearish supply block 50,300-50,500; mark 50,000 is 0.6% below it -> allowed;
+    # mark 49,400 is 1.80% below it -> blocked.
+    short_dir = tmp_path / "short"
+    short_dir.mkdir()
+    short_signal = paper.load_signal(
+        _make_signal_state(
+            short_dir,
+            action="ENTER_SHORT",
+            direction="BEAR",
+            zone_low=50_300.0,
+            zone_high=50_500.0,
+        )
+    )
+    plan, reason = paper.evaluate_signal(
+        short_signal,
+        mark_price=50_000.0,
+        now_ms=now_ms,
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+    )
+    assert reason is None and plan is not None
+    assert plan.order_block_distance_pct == pytest.approx(0.6)
+
+    plan, reason = paper.evaluate_signal(
+        short_signal,
+        mark_price=49_400.0,
+        now_ms=now_ms,
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+    )
+    assert plan is None and reason == "order_block_too_far"
 
 
 def test_evaluate_signal_stale_superseded_and_missing_timestamp(paper, filters, tmp_path):
@@ -860,7 +951,12 @@ def test_cycle_enters_short(paper, filters, tmp_path):
         ({"horizon": "1h"}, "unsupported_horizon", "ok"),
         ({"include_vol": False}, "missing_forecast_volatility", "ok"),
         ({"include_stop": False}, "no_liquidity_zone", "ok"),
-        ({"zone_low": 48_000.0, "zone_high": 48_200.0, "setup_rr": None}, "rr_below_min", "ok"),
+        (
+            {"zone_low": 48_000.0, "zone_high": 48_200.0, "setup_rr": None},
+            "order_block_too_far",
+            "ok",
+        ),
+        ({"forecast_vol": 0.005, "setup_rr": None}, "rr_below_min", "ok"),
         ({"checked_at": "2027-01-01T03:00:00+00:00"}, "stale_signal", "ok"),
         (
             {"checked_at": NOW_ISO, "last_checked": "2027-01-01T07:00:00+00:00"},
@@ -1100,6 +1196,13 @@ def test_cycle_keeps_position_open_past_6h_when_time_stop_disabled(paper, filter
 def test_paper_config_disables_time_stop_by_default(paper):
     pcfg = paper._paper_config(_cfg())
     assert pcfg["max_hold_hours"] is None
+
+
+def test_paper_config_rejects_invalid_order_block_distance(paper):
+    with pytest.raises(ValueError):
+        paper._paper_config(_cfg(max_order_block_distance_pct=0.0))
+    with pytest.raises(ValueError):
+        paper._paper_config(_cfg(max_order_block_distance_pct=-1.0))
 
 
 def test_cycle_ignores_new_signal_while_position_open(paper, filters, tmp_path):
