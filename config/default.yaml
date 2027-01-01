@@ -1490,7 +1490,9 @@ liquidity_intelligence:
 # Reads outputs/signals/state.json (last_trade_setup) and never calls real-money
 # endpoints.  The bot enforces one position at a time, a 6h time stop, TP at
 # 1.0x the 6h forecast volatility, SL beyond the nearest opposite order-block
-# zone plus 0.10% buffer, and skips trades with R:R < 1.0 or no zone.
+# zone plus 0.10% buffer, and skips trades with R:R < 1.0, no zone, or when
+# 15m net taker flow does not agree with the model direction (BULL needs
+# positive flow, BEAR needs negative flow).
 paper_trading:
   base_url: https://testnet.binancefuture.com
   symbol: BTCUSDT

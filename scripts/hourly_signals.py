@@ -766,6 +766,48 @@ def _liquidity_lines(liquidity: Optional[Mapping[str, Any]]) -> List[str]:
     return lines
 
 
+def _flow_confirmation(
+    direction: Any, liquidity: Optional[Mapping[str, Any]]
+) -> Dict[str, Any]:
+    """Check that 15m net taker flow agrees with the model direction.
+
+    BULL trades require positive net taker flow (buy notional > sell notional)
+    and BEAR trades require negative net taker flow. Missing, neutral or
+    conflicting flow blocks the entry.
+    """
+    flow = (liquidity or {}).get("flow") or {}
+    flow = flow if isinstance(flow, Mapping) else {}
+    net = _finite_float(flow.get("net_taker_notional"))
+    direction = str(direction or "").upper()
+    if net is None:
+        passed = False
+        reason = "missing_flow"
+    elif net == 0:
+        passed = False
+        reason = "flow_neutral"
+    elif direction == "BULL":
+        passed = net > 0
+        reason = "ok" if passed else "flow_conflict"
+    elif direction == "BEAR":
+        passed = net < 0
+        reason = "ok" if passed else "flow_conflict"
+    else:
+        passed = False
+        reason = "no_direction"
+    return {
+        "passed": bool(passed),
+        "reason": reason,
+        "required_sign": (
+            "positive" if direction == "BULL" else "negative" if direction == "BEAR" else None
+        ),
+        "net_taker_notional": net,
+        "buy_notional": _finite_float(flow.get("buy_notional")),
+        "sell_notional": _finite_float(flow.get("sell_notional")),
+        "coverage_seconds": _finite_float(flow.get("coverage_seconds")),
+        "buy_sell_ratio": _finite_float(flow.get("buy_sell_ratio")),
+    }
+
+
 def _trade_setup(
     agreement: Mapping[str, Any],
     price: Any,
@@ -779,6 +821,7 @@ def _trade_setup(
     TP uses the primary-horizon forecast volatility applied to the entry
     reference.  SL candidates sit beyond the nearest opposite-side order block:
     below demand for a long, above supply for a short, with a small buffer.
+    Entry also requires net 15m taker flow to agree with the model direction.
     """
     if not bool(agreement.get("all_agree")):
         return None
@@ -803,6 +846,12 @@ def _trade_setup(
         "risk_reward_ratio": None,
     }
     if direction not in ("BULL", "BEAR"):
+        return setup
+    flow_confirmation = _flow_confirmation(direction, liquidity)
+    setup["flow_confirmation"] = flow_confirmation
+    if not flow_confirmation["passed"]:
+        setup["action"] = "NO_TRADE"
+        setup["skip_reason"] = flow_confirmation["reason"]
         return setup
     forecast_vol = _finite_float((volatility or {}).get("forecast_volatility"))
     horizon = (volatility or {}).get("horizon")
@@ -1104,6 +1153,8 @@ def run_once(args: argparse.Namespace) -> int:
             )
             if rr is not None:
                 setup_line += f" | R:R {rr:.2f}"
+            if trade_setup.get("skip_reason"):
+                setup_line += f" | blocked: {trade_setup.get('skip_reason')}"
             print(setup_line)
     if due:
         print(telegram.get("detail") or f"Telegram status: {telegram['status']}")

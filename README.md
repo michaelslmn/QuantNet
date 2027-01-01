@@ -790,6 +790,10 @@ default) — never the real-money endpoints. The bot enforces the fixed trade ru
 - stop loss beyond the nearest opposite order-block zone plus `0.10%` buffer
   (below the demand-zone low for longs, above the supply-zone high for shorts);
 - skip if there is no liquidity zone or the recomputed `R:R < 1.0`;
+- require the 15m aggressive-flow snapshot to agree with the model direction:
+  `BULL` entries need positive net taker flow (`buy - sell > 0`) and `BEAR`
+  entries need negative net taker flow (`buy - sell < 0`); missing, neutral or
+  conflicting flow blocks the entry;
 - size every new trade with `25%` of current account equity as margin at `25x`
   isolated leverage (notional = margin x 25), recalculated from the live testnet
   account balance before each entry; a fixed margin can still be forced with
@@ -843,7 +847,9 @@ The scheduled workflow `.github/workflows/paper-trade.yml` runs the bot online e
 (`python scripts/paper_trade.py --once`) and exits. The Cloudflare Worker also
 dispatches this workflow on a `*/15 * * * *` cron so runs are not dependent on
 GitHub's best-effort scheduler; the workflow's concurrency group keeps overlapping
-runs serialized.
+runs serialized. In addition, `hourly-signals.yml` dispatches `paper-trade.yml`
+immediately after committing a new signal, so trades are entered as soon as the
+hourly signal is ready rather than waiting for the next 15-minute tick.
 
 1. Keep the GitHub repository **public**. Standard GitHub-hosted Actions minutes are
    free for public repositories; a private repository would consume the limited free

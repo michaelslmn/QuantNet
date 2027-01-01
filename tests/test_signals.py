@@ -396,6 +396,12 @@ def test_trade_setup_bull_uses_vol_tp_and_demand_stop(hourly):
         volatility,
         {
             "mid_price": 100.0,
+            "flow": {
+                "buy_notional": 20_000_000.0,
+                "sell_notional": 15_000_000.0,
+                "net_taker_notional": 5_000_000.0,
+                "coverage_seconds": 900.0,
+            },
             "order_blocks": {
                 "demand": [
                     {
@@ -422,6 +428,8 @@ def test_trade_setup_bull_uses_vol_tp_and_demand_stop(hourly):
         stop_buffer_pct=0.10,
     )
     assert setup["action"] == "ENTER_LONG"
+    assert setup["flow_confirmation"]["passed"] is True
+    assert setup["flow_confirmation"]["reason"] == "ok"
     assert setup["entry_reference"] == pytest.approx(100.0)
     assert setup["take_profit"] == pytest.approx(101.46934576499238)
     assert setup["stop_loss"]["side"] == "below_demand"
@@ -437,6 +445,7 @@ def test_trade_setup_bull_uses_vol_tp_and_demand_stop(hourly):
         100.0,
         volatility,
         {
+            "flow": {"net_taker_notional": 5_000_000.0},
             "order_blocks": {
                 "demand": [
                     {
@@ -449,7 +458,7 @@ def test_trade_setup_bull_uses_vol_tp_and_demand_stop(hourly):
                     }
                 ],
                 "supply": [],
-            }
+            },
         },
     )
     assert bad["stop_loss"] is None
@@ -467,6 +476,12 @@ def test_trade_setup_bear_uses_vol_tp_and_supply_stop(hourly):
         100.0,
         volatility,
         {
+            "flow": {
+                "buy_notional": 15_000_000.0,
+                "sell_notional": 21_300_000.0,
+                "net_taker_notional": -6_300_000.0,
+                "coverage_seconds": 900.0,
+            },
             "order_blocks": {
                 "supply": [
                     {
@@ -479,17 +494,73 @@ def test_trade_setup_bear_uses_vol_tp_and_supply_stop(hourly):
                     }
                 ],
                 "demand": [],
-            }
+            },
         },
         stop_buffer_pct=0.10,
     )
     assert setup["action"] == "ENTER_SHORT"
+    assert setup["flow_confirmation"]["passed"] is True
+    assert setup["flow_confirmation"]["reason"] == "ok"
     assert setup["take_profit"] == pytest.approx(98.53065423500762)
     assert setup["stop_loss"]["side"] == "above_supply"
     assert setup["stop_loss"]["price"] == pytest.approx(103.103)
     assert setup["risk_reward_ratio"] == pytest.approx(
         (100 * 0.014693457649923816) / (103.103 - 100)
     )
+
+
+@pytest.mark.parametrize(
+    "direction,flow_net,reason",
+    [
+        ("BEAR", 16_820_000.0, "flow_conflict"),
+        ("BULL", -6_300_000.0, "flow_conflict"),
+        ("BULL", 0.0, "flow_neutral"),
+        ("BULL", None, "missing_flow"),
+    ],
+)
+def test_trade_setup_requires_flow_confirmation(hourly, direction, flow_net, reason):
+    agreement = evaluate_agreement(
+        {"regime_key": direction},
+        {"current_regime_key": direction},
+        {"trend_direction": direction},
+    )
+    liquidity = {
+        "flow": (
+            {"net_taker_notional": flow_net} if flow_net is not None else {}
+        ),
+        "order_blocks": {
+            "supply": [
+                {
+                    "side": "ask",
+                    "low": 102.0,
+                    "high": 103.0,
+                    "center": 102.5,
+                    "notional_usdt": 5_000_000.0,
+                    "distance_pct": 2.0,
+                }
+            ],
+            "demand": [
+                {
+                    "side": "bid",
+                    "low": 98.0,
+                    "high": 99.0,
+                    "center": 98.5,
+                    "notional_usdt": 2_000_000.0,
+                    "distance_pct": 1.0,
+                }
+            ],
+        },
+    }
+    setup = hourly._trade_setup(
+        agreement,
+        100.0,
+        {"horizon": "6h", "forecast_volatility": 0.02},
+        liquidity,
+    )
+    assert setup["action"] == "NO_TRADE"
+    assert setup["skip_reason"] == reason
+    assert setup["flow_confirmation"]["passed"] is False
+    assert setup["flow_confirmation"]["reason"] == reason
 
 
 def test_trade_setup_sideways_is_no_trade(hourly):
