@@ -22,6 +22,7 @@ research-only column names. The test suite exists to keep that true.
 - [Dashboard](#dashboard)
   - [Classifier audit](#classifier-audit)
 - [Volatility forecasting](#volatility-forecasting)
+- [Binance Futures Testnet trading bot](#binance-futures-testnet-trading-bot)
 - [Trend strength intelligence](#trend-strength-intelligence)
 - [Expected return forecasting](#expected-return-forecasting)
 - [Authentication and RBAC](#authentication-and-rbac)
@@ -773,6 +774,66 @@ That the HMM-conditioned HAR helped **on this fixture** is a measurement, not a 
 result. The fixture has real volatility clustering and a sharp late-sample vol rise; a
 different series can and should produce a different ranking. Re-run on your own candles
 before believing any of it.
+
+---
+
+## Binance Futures Testnet trading bot
+
+`scripts/paper_trade.py` is an optional executor for the hourly 3-model agreement
+signals. It reads `outputs/signals/state.json` (`last_trade_setup`) and sends orders
+only to **Binance USD-M Futures Testnet** (`https://testnet.binancefuture.com` by
+default) — never the real-money endpoints. The bot enforces the fixed trade rules:
+
+- one position at a time;
+- 6-hour time stop from entry (market close);
+- take profit at full `1.0 ×` the 6-hour forecast volatility from the actual entry fill;
+- stop loss beyond the nearest opposite order-block zone plus `0.10%` buffer
+  (below the demand-zone low for longs, above the supply-zone high for shorts);
+- skip if there is no liquidity zone or the recomputed `R:R < 1.0`;
+- default `$100` initial margin at `25x` isolated leverage (`$2,500` notional).
+
+A setup is only eligible when the latest check still has all three models agreeing
+(`last_agreement.all_agree == true`), `last_checked` matches the signal's
+`checked_at`, and the signal is no older than `max_signal_age_minutes` (90 minutes by
+default). New signals are ignored while a position is open. TP/SL are recomputed from
+the actual entry fill; if protection cannot be placed, the bot cancels open orders and
+flattens the position at market. The last processed signal, open position, last decision
+and last close are stored in `outputs/paper_trading/state.json`; entry/exit/aborted
+events go to `outputs/paper_trading/trades.jsonl` (both git-ignored). Configuration
+defaults live under `paper_trading:` in `config/default.yaml`.
+
+### Testnet setup and usage
+
+1. Create/log in to a [Binance Futures Testnet](https://testnet.binancefuture.com/)
+   account and generate an API key/secret there. On the testnet account, switch the
+   position mode to **One-way** (`dualSidePosition=false`); hedge mode is blocked.
+2. Set the credentials as environment variables (never commit them):
+   ```bash
+   export BINANCE_TESTNET_API_KEY="your-testnet-key"
+   export BINANCE_TESTNET_API_SECRET="your-testnet-secret"
+   ```
+   On PowerShell use `$env:BINANCE_TESTNET_API_KEY = "..."` and the same for the
+   secret. Optional `BINANCE_TESTNET_BASE_URL` (or `--base-url`) selects a different
+   testnet/demo host.
+3. Preview the latest persisted setup using public testnet market data only — no keys,
+   no orders, no state writes:
+   ```bash
+   python scripts/paper_trade.py --dry-run
+   ```
+4. Run one live testnet cycle, then start the polling loop (default every 60 seconds):
+   ```bash
+   python scripts/paper_trade.py --once
+   python scripts/paper_trade.py
+   ```
+   Useful overrides: `--signal-state`, `--state-dir`, `--margin-usdt`, `--leverage`,
+   `--config`. Stop the loop with Ctrl+C. Before the first hourly workflow run after a
+   schema change, `outputs/signals/state.json` may not contain `last_trade_setup`; the
+   bot logs "No trade_setup in signal state; waiting" and does nothing until one is
+   written.
+
+The testnet account needs enough fake USDT for the configured margin. The bot does not
+place real-money orders and does not guarantee testnet fills; it is for validating
+execution, bracket placement and time-stop behaviour before any live discussion.
 
 ---
 

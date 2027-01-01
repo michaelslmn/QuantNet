@@ -1486,6 +1486,30 @@ liquidity_intelligence:
     depth_bps: 25
     stop_buffer_pct: 0.10
 
+# Binance USD-M futures TESTNET executor for the hourly 3-model agreement setup.
+# Reads outputs/signals/state.json (last_trade_setup) and never calls real-money
+# endpoints.  The bot enforces one position at a time, a 6h time stop, TP at
+# 1.0x the 6h forecast volatility, SL beyond the nearest opposite order-block
+# zone plus 0.10% buffer, and skips trades with R:R < 1.0 or no zone.
+paper_trading:
+  base_url: https://testnet.binancefuture.com
+  symbol: BTCUSDT
+  leverage: 25
+  # Fixed initial margin per trade.  notional = margin_usdt * leverage
+  # (default: $100 margin -> $2,500 notional at 25x).
+  margin_usdt: 100.0
+  margin_type: ISOLATED
+  max_hold_hours: 6.0
+  min_risk_reward: 1.0
+  max_signal_age_minutes: 90
+  take_profit_vol_multiple: 1.0
+  required_horizon: 6h
+  working_type: MARK_PRICE
+  poll_seconds: 60
+  recv_window_ms: 5000
+  request_timeout_s: 15
+  state_dir: outputs/paper_trading
+
 sentiment_intelligence:
   enabled: true
   symbol: BTCUSDT
