@@ -141,7 +141,7 @@ def _cfg(**overrides):
         "leverage": 25,
         "margin_usdt": 100.0,
         "margin_type": "ISOLATED",
-        "max_hold_hours": 6.0,
+        "max_hold_hours": None,
         "min_risk_reward": 1.0,
         "max_signal_age_minutes": 90.0,
         "take_profit_vol_multiple": 1.0,
@@ -1074,17 +1074,18 @@ def test_cycle_reconciles_protective_exit(
     assert client.orders[order_id]["status"] == "FILLED"
 
 
-def test_cycle_time_stop_closes_at_market(paper, filters, tmp_path):
+def test_cycle_time_stop_closes_at_market_when_explicitly_enabled(paper, filters, tmp_path):
     signal_path = _make_signal_state(tmp_path / "signal")
     start_ms = _now_ms(paper)
+    cfg = _cfg(max_hold_hours=6.0)
     client = FakeClient(
         paper, filters, now_ms=start_ms, mark_price=50_000.0, fill_price=50_100.0
     )
-    _, state, _, _ = _run(paper, tmp_path, client, signal_path)
+    _, state, _, _ = _run(paper, tmp_path, client, signal_path, cfg=cfg)
     assert state["open_position"]["side"] == "LONG"
     later_ms = start_ms + int(6.0 * 3600_000) + 60_000
     summary, state, trades, logs = _run(
-        paper, tmp_path, client, signal_path, now_ms=later_ms
+        paper, tmp_path, client, signal_path, cfg=cfg, now_ms=later_ms
     )
     assert summary["status"] == "ok"
     assert summary["action"] == "time_stop_closed"
@@ -1100,6 +1101,31 @@ def test_cycle_time_stop_closes_at_market(paper, filters, tmp_path):
     assert trades[-1]["event"] == "exit"
     assert trades[-1]["exit_reason"] == "time_stop"
     assert trades[-1]["exit_price"] == pytest.approx(50_000.0)
+
+
+def test_cycle_keeps_position_open_past_6h_when_time_stop_disabled(paper, filters, tmp_path):
+    signal_path = _make_signal_state(tmp_path / "signal")
+    start_ms = _now_ms(paper)
+    client = FakeClient(paper, filters, now_ms=start_ms, mark_price=50_000.0)
+    _, state, _, _ = _run(paper, tmp_path, client, signal_path)
+    assert state["open_position"]["side"] == "LONG"
+    later_ms = start_ms + int(12.0 * 3600_000)
+    summary, state, trades, logs = _run(
+        paper, tmp_path, client, signal_path, now_ms=later_ms
+    )
+    assert summary["status"] == "ok"
+    assert summary["action"] == "position_open"
+    assert state["open_position"] is not None
+    assert state.get("last_closed") is None
+    assert len(trades) == 1
+    assert any("(age 12.00h)" in line for line in logs)
+    assert not any("Time stop reached" in line for line in logs)
+    assert float(client.position_row["positionAmt"]) != 0.0
+
+
+def test_paper_config_disables_time_stop_by_default(paper):
+    pcfg = paper._paper_config(_cfg())
+    assert pcfg["max_hold_hours"] is None
 
 
 def test_cycle_ignores_new_signal_while_position_open(paper, filters, tmp_path):

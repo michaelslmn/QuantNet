@@ -785,7 +785,9 @@ only to **Binance USD-M Futures Testnet** (`https://testnet.binancefuture.com` b
 default) — never the real-money endpoints. The bot enforces the fixed trade rules:
 
 - one position at a time;
-- 6-hour time stop from entry (market close);
+- no forced holding-time exit by default (`paper_trading.max_hold_hours: null`), so
+  positions stay open until TP/SL or manual close; set a positive number of hours
+  only if you explicitly want a timed market close;
 - take profit at full `1.0 ×` the 6-hour forecast volatility from the actual entry fill;
 - stop loss beyond the nearest opposite **Pine-style candle order block** plus
   `0.10%` buffer (below the demand-zone low for longs, above the supply-zone high
@@ -884,8 +886,10 @@ Notes:
 
 - GitHub schedules are best-effort and can be delayed or skipped; the Cloudflare
   15-minute dispatch is the primary trigger and the GitHub schedule is a backup. TP/SL
-  protection orders are held by Binance and remain active between runs; the 6-hour
-  time stop is checked on each cycle and may therefore fire a few minutes late.
+  protection orders are held by Binance and remain active between runs. There is no
+  forced 6-hour exit by default; positions remain open until TP/SL or manual close.
+  If `paper_trading.max_hold_hours` is set to a positive number, the time stop is
+  checked on each cycle and may fire a few minutes late.
 - Do not run the local polling loop against the same testnet account while the cloud
   workflow is enabled, or both will see and try to manage the same position.
 - To pause cloud trading, disable the workflow in the **Actions** tab. Open protection
@@ -896,7 +900,7 @@ Notes:
 The testnet account needs enough available fake USDT to cover the configured margin
 (25% of account equity by default). The bot does not
 place real-money orders and does not guarantee testnet fills; it is for validating
-execution, bracket placement and time-stop behaviour before any live discussion.
+execution and bracket placement before any live discussion.
 
 ---
 

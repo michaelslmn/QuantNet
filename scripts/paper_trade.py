@@ -8,9 +8,10 @@ Binance Futures Testnet with fake funds (never real-money endpoints).
 Trading rules enforced here:
 
 * one position at a time;
-* 6h time stop from entry (market close);
 * take profit at ``entry +/- entry * forecast_volatility`` (1.0x the 6h forecast);
 * stop loss beyond the nearest opposite-side order-block zone + 0.10% buffer;
+* optional holding-time limit via ``max_hold_hours`` (disabled by default, so
+  positions remain open until TP/SL or manual close);
 * skip when there is no liquidity zone or risk/reward < 1.0;
 * default 25% of current account equity as initial margin at 25x isolated
   leverage, recalculated before every new trade.
@@ -53,7 +54,7 @@ DEFAULT_PAPER_CONFIG: Dict[str, Any] = {
     "margin_pct": 25.0,
     "margin_usdt": None,
     "margin_type": "ISOLATED",
-    "max_hold_hours": 6.0,
+    "max_hold_hours": None,
     "min_risk_reward": 1.0,
     "max_signal_age_minutes": 90.0,
     "take_profit_vol_multiple": 1.0,
@@ -277,10 +278,16 @@ def _paper_config(
     if margin_type not in ("ISOLATED", "CROSSED"):
         raise ValueError("paper_trading.margin_type must be ISOLATED or CROSSED")
     out["margin_type"] = margin_type
-    max_hold = _finite_float(merged["max_hold_hours"])
-    if max_hold is None or max_hold <= 0:
-        raise ValueError("paper_trading.max_hold_hours must be positive")
-    out["max_hold_hours"] = max_hold
+    max_hold_raw = merged.get("max_hold_hours")
+    if max_hold_raw is None:
+        out["max_hold_hours"] = None
+    else:
+        max_hold = _finite_float(max_hold_raw)
+        if max_hold is None or max_hold <= 0:
+            raise ValueError(
+                "paper_trading.max_hold_hours must be positive or null to disable"
+            )
+        out["max_hold_hours"] = max_hold
     min_rr = _finite_float(merged["min_risk_reward"])
     if min_rr is None or min_rr < 0:
         raise ValueError("paper_trading.min_risk_reward must be non-negative")
@@ -1537,9 +1544,14 @@ def _manage_open_position(
     if entry_time_ms is None:
         entry_time_ms = int(now_ms)
     local["entry_time_ms"] = int(entry_time_ms)
-    max_hold_ms = int(float(pcfg["max_hold_hours"]) * 3600.0 * 1000.0)
+    max_hold_hours = _finite_float(pcfg.get("max_hold_hours"))
+    max_hold_ms = (
+        int(max_hold_hours * 3600.0 * 1000.0)
+        if max_hold_hours is not None and max_hold_hours > 0
+        else None
+    )
     age_ms = int(now_ms) - int(entry_time_ms)
-    if age_ms >= max_hold_ms:
+    if max_hold_ms is not None and age_ms >= max_hold_ms:
         _log_line(
             f"Time stop reached for {local['side']} qty={local['quantity']} "
             f"(age {age_ms / 3600000.0:.2f}h); closing at market",
@@ -1603,11 +1615,13 @@ def _manage_open_position(
         }
     state["last_error"] = None
     _write_state(state_path, state)
+    age_text = f"{age_ms / 3600000.0:.2f}h"
+    if max_hold_hours is not None:
+        age_text += f" / {max_hold_hours:g}h"
     _log_line(
         f"Position open {local['side']} qty={local['quantity']} "
         f"entry={local.get('entry_price')} TP={local.get('take_profit')} "
-        f"SL={local.get('stop_loss')} "
-        f"(age {age_ms / 3600000.0:.2f}h / {pcfg['max_hold_hours']}h)",
+        f"SL={local.get('stop_loss')} (age {age_text})",
         log,
     )
     return {
