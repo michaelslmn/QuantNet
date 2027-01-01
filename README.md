@@ -787,9 +787,13 @@ default) — never the real-money endpoints. The bot enforces the fixed trade ru
 - one position at a time;
 - 6-hour time stop from entry (market close);
 - take profit at full `1.0 ×` the 6-hour forecast volatility from the actual entry fill;
-- stop loss beyond the nearest opposite order-block zone plus `0.10%` buffer
-  (below the demand-zone low for longs, above the supply-zone high for shorts);
-- skip if there is no liquidity zone or the recomputed `R:R < 1.0`;
+- stop loss beyond the nearest opposite **Pine-style candle order block** plus
+  `0.10%` buffer (below the demand-zone low for longs, above the supply-zone high
+  for shorts); candle order blocks are the last opposite-coloured candle before a
+  break of the prior 25-bar high/low, stay active until price closes beyond their
+  far edge, and are computed from the same 15m OHLCV used by the signal models.
+  Live order-book walls remain a fallback when candle order blocks are unavailable;
+- skip if there is no valid order-block zone or the recomputed `R:R < 1.0`;
 - require the 15m aggressive-flow snapshot to agree with the model direction:
   `BULL` entries need positive net taker flow (`buy - sell > 0`) and `BEAR`
   entries need negative net taker flow (`buy - sell < 0`); missing, neutral or

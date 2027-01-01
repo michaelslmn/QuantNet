@@ -1486,13 +1486,26 @@ liquidity_intelligence:
     depth_bps: 25
     stop_buffer_pct: 0.10
 
+  # Pine-style structural order blocks computed from the 15m OHLCV candles:
+  # the last opposite-coloured candle before a close breaks the prior N-bar
+  # high/low.  These supply/demand zones replace live order-book walls as the
+  # primary stop-loss reference (book walls remain the fallback if OHLCV is
+  # unavailable).
+  order_blocks:
+    enabled: true
+    candle_range: 25
+    max_bars_back: 5000
+    max_origin_age_bars: 1000
+    max_distance_pct: 5.0
+    top_n: 5
+
 # Binance USD-M futures TESTNET executor for the hourly 3-model agreement setup.
 # Reads outputs/signals/state.json (last_trade_setup) and never calls real-money
 # endpoints.  The bot enforces one position at a time, a 6h time stop, TP at
-# 1.0x the 6h forecast volatility, SL beyond the nearest opposite order-block
-# zone plus 0.10% buffer, and skips trades with R:R < 1.0, no zone, or when
-# 15m net taker flow does not agree with the model direction (BULL needs
-# positive flow, BEAR needs negative flow).
+# 1.0x the 6h forecast volatility, SL beyond the nearest opposite structural
+# (Pine-style candle) order-block zone plus 0.10% buffer, and skips trades with
+# R:R < 1.0, no zone, or when 15m net taker flow does not agree with the model
+# direction (BULL needs positive flow, BEAR needs negative flow).
 paper_trading:
   base_url: https://testnet.binancefuture.com
   symbol: BTCUSDT

@@ -640,8 +640,10 @@ def _fmt_zone(zone: Optional[Mapping[str, Any]]) -> str:
         price = _fmt_price(low_value)
     else:
         price = f"{_fmt_price(low_value)}-{_fmt_price(high_value)}"
-    notional = _fmt_usd_compact(zone.get("notional_usdt"))
-    return f"{price} ({notional})"
+    notional = _finite_float(zone.get("notional_usdt"))
+    if notional is None:
+        return price
+    return f"{price} ({_fmt_usd_compact(notional)})"
 
 
 def _liquidity_lines(liquidity: Optional[Mapping[str, Any]]) -> List[str]:
@@ -763,6 +765,21 @@ def _liquidity_lines(liquidity: Optional[Mapping[str, Any]]) -> List[str]:
     )
     if supply or demand:
         lines.append(f"Zones: supply {_fmt_zone(supply)} | demand {_fmt_zone(demand)}")
+    candle_blocks = liquidity.get("candle_order_blocks") or {}
+    if isinstance(candle_blocks, Mapping):
+        candle_supply = next(
+            (z for z in (candle_blocks.get("supply") or []) if isinstance(z, Mapping)),
+            None,
+        )
+        candle_demand = next(
+            (z for z in (candle_blocks.get("demand") or []) if isinstance(z, Mapping)),
+            None,
+        )
+        if candle_supply or candle_demand:
+            lines.append(
+                "Candle OB: "
+                f"supply {_fmt_zone(candle_supply)} | demand {_fmt_zone(candle_demand)}"
+            )
     return lines
 
 
@@ -863,7 +880,16 @@ def _trade_setup(
         )
         setup["forecast_volatility"] = forecast_vol
         setup["horizon"] = horizon
-    blocks = (liquidity or {}).get("order_blocks") or {}
+    candle_blocks = (liquidity or {}).get("candle_order_blocks") or {}
+    use_candle_blocks = bool(
+        isinstance(candle_blocks, Mapping) and candle_blocks.get("available")
+    )
+    if use_candle_blocks:
+        blocks = candle_blocks
+        zone_source = "candle_order_block"
+    else:
+        blocks = (liquidity or {}).get("order_blocks") or {}
+        zone_source = "liquidity_wall"
     raw_zones = (
         blocks.get("demand") if direction == "BULL" else blocks.get("supply")
     ) or []
@@ -892,6 +918,7 @@ def _trade_setup(
                 "zone": dict(zone),
                 "stop_price": float(stop_price),
                 "side": "below_demand" if direction == "BULL" else "above_supply",
+                "source": zone_source,
             }
         )
     if entry is not None:
@@ -903,6 +930,7 @@ def _trade_setup(
             "price": chosen["stop_price"],
             "buffer_pct": buffer_pct,
             "side": chosen["side"],
+            "source": chosen["source"],
             "zone": chosen["zone"],
         }
         take_profit = _finite_float(setup.get("take_profit"))
@@ -912,6 +940,34 @@ def _trade_setup(
             if risk > 0:
                 setup["risk_reward_ratio"] = reward / risk
     return setup
+
+
+def _candle_order_blocks(cfg: Any, ohlcv: Any) -> Optional[Dict[str, Any]]:
+    """Compute Pine-style structural order blocks from the signal OHLCV."""
+    try:
+        from src.liquidity_intelligence.order_blocks import candle_order_blocks
+
+        raw = _cfg_get(cfg, "liquidity_intelligence", {})
+        return candle_order_blocks(ohlcv, raw if isinstance(raw, Mapping) else None)
+    except Exception as exc:
+        print(
+            f"Candle order blocks failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _attach_candle_order_blocks(
+    liquidity: Optional[Mapping[str, Any]], cfg: Any, ohlcv: Any
+) -> Optional[Dict[str, Any]]:
+    if liquidity is None:
+        return None
+    result = _candle_order_blocks(cfg, ohlcv)
+    if result is None:
+        return dict(liquidity)
+    enriched = dict(liquidity)
+    enriched["candle_order_blocks"] = result
+    return enriched
 
 
 def _snapshot_stop_buffer_pct(cfg: Any) -> float:
@@ -1065,6 +1121,8 @@ def run_once(args: argparse.Namespace) -> int:
         if due
         else None
     )
+    if due:
+        liquidity = _attach_candle_order_blocks(liquidity, cfg, ohlcv)
     trade_setup = (
         _trade_setup(
             agreement,

@@ -593,3 +593,99 @@ def test_provenance_meta_yields_relay_template(hourly, tmp_path):
     assert hourly.url_template_from_provenance(data) == (
         "https://relay.example/api/fetch?url={urlencoded}"
     )
+
+
+def test_trade_setup_prefers_candle_order_blocks_over_book_walls(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "BEAR"},
+        {"current_regime_key": "BEAR"},
+        {"trend_direction": "BEAR"},
+    )
+    liquidity = {
+        "flow": {"net_taker_notional": -6_300_000.0},
+        "order_blocks": {
+            "supply": [
+                {
+                    "side": "ask",
+                    "low": 100.20,
+                    "high": 100.30,
+                    "center": 100.25,
+                    "notional_usdt": 5_000_000.0,
+                }
+            ],
+            "demand": [],
+        },
+        "candle_order_blocks": {
+            "available": True,
+            "supply": [
+                {
+                    "side": "ask",
+                    "source": "candle_ob",
+                    "low": 103.0,
+                    "high": 104.0,
+                    "center": 103.5,
+                    "notional_usdt": None,
+                    "mitigated": False,
+                }
+            ],
+            "demand": [],
+        },
+    }
+    setup = hourly._trade_setup(
+        agreement,
+        100.0,
+        {"horizon": "6h", "forecast_volatility": 0.02},
+        liquidity,
+    )
+    assert setup["action"] == "ENTER_SHORT"
+    assert setup["stop_loss"]["source"] == "candle_order_block"
+    assert setup["stop_loss"]["zone"]["source"] == "candle_ob"
+    assert setup["stop_loss"]["price"] == pytest.approx(104.104)
+    assert setup["candidate_stop_losses"][0]["source"] == "candle_order_block"
+
+
+def test_trade_setup_falls_back_to_book_walls_when_candle_blocks_unavailable(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "BULL"},
+        {"current_regime_key": "BULL"},
+        {"trend_direction": "BULL"},
+    )
+    liquidity = {
+        "flow": {"net_taker_notional": 5_000_000.0},
+        "order_blocks": {
+            "demand": [
+                {
+                    "side": "bid",
+                    "low": 98.0,
+                    "high": 99.0,
+                    "center": 98.5,
+                    "notional_usdt": 2_000_000.0,
+                }
+            ],
+            "supply": [],
+        },
+        "candle_order_blocks": {"available": False, "supply": [], "demand": []},
+    }
+    setup = hourly._trade_setup(
+        agreement,
+        100.0,
+        {"horizon": "6h", "forecast_volatility": 0.02},
+        liquidity,
+    )
+    assert setup["action"] == "ENTER_LONG"
+    assert setup["stop_loss"]["source"] == "liquidity_wall"
+    assert setup["stop_loss"]["price"] == pytest.approx(97.902)
+
+
+def test_liquidity_lines_include_candle_order_blocks(hourly):
+    liquidity = _sample_liquidity_snapshot()
+    liquidity["candle_order_blocks"] = {
+        "available": True,
+        "supply": [{"low": 49_472.3, "high": 49_585.0, "side": "ask"}],
+        "demand": [{"low": 48_665.0, "high": 49_071.3, "side": "bid"}],
+    }
+    lines = hourly._liquidity_lines(liquidity)
+    assert any(
+        line == "Candle OB: supply 49,472.3-49,585 | demand 48,665-49,071.3"
+        for line in lines
+    )
