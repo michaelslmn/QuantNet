@@ -831,16 +831,19 @@ defaults live under `paper_trading:` in `config/default.yaml`.
    Useful overrides: `--signal-state`, `--state-dir`, `--margin-pct`, `--margin-usdt`,
    `--leverage`, `--config`. Dry-run cannot read the private account balance, so in
    percentage sizing mode it reports the plan without a quantity unless you pass
-   `--margin-usdt` to preview a fixed notional. Stop the loop with Ctrl+C. Before the first hourly workflow run after a
-   schema change, `outputs/signals/state.json` may not contain `last_trade_setup`; the
-   bot logs "No trade_setup in signal state; waiting" and does nothing until one is
-   written.
+   `--margin-usdt` to preview a fixed notional. Stop the loop with Ctrl+C. Before the
+   first hourly workflow run after a schema change, `outputs/signals/state.json` may
+   not contain `last_trade_setup`; the bot logs "No trade_setup in signal state;
+   waiting" and does nothing until one is written.
 
 ### Run it online for free (GitHub Actions)
 
 The scheduled workflow `.github/workflows/paper-trade.yml` runs the bot online every
 15 minutes without keeping your PC on. Each run performs one cycle
-(`python scripts/paper_trade.py --once`) and exits.
+(`python scripts/paper_trade.py --once`) and exits. The Cloudflare Worker also
+dispatches this workflow on a `*/15 * * * *` cron so runs are not dependent on
+GitHub's best-effort scheduler; the workflow's concurrency group keeps overlapping
+runs serialized.
 
 1. Keep the GitHub repository **public**. Standard GitHub-hosted Actions minutes are
    free for public repositories; a private repository would consume the limited free
@@ -867,7 +870,8 @@ git show FETCH_HEAD:trades.jsonl
 
 Notes:
 
-- GitHub schedules are best-effort and can be delayed by several minutes. TP/SL
+- GitHub schedules are best-effort and can be delayed or skipped; the Cloudflare
+  15-minute dispatch is the primary trigger and the GitHub schedule is a backup. TP/SL
   protection orders are held by Binance and remain active between runs; the 6-hour
   time stop is checked on each cycle and may therefore fire a few minutes late.
 - Do not run the local polling loop against the same testnet account while the cloud

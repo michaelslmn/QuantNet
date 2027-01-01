@@ -1,22 +1,25 @@
 const OWNER = "michaelslmn";
 const REPO = "QuantNet";
-const WORKFLOW = "update-data.yml";
 const REF = "main";
+const WORKFLOWS_BY_CRON = {
+  "0 * * * *": "update-data.yml",
+  "*/15 * * * *": "paper-trade.yml",
+};
 
-async function dispatchWorkflow(env) {
+async function dispatchWorkflow(env, workflow) {
   if (!env.GITHUB_TOKEN) {
     throw new Error("GITHUB_TOKEN secret is not configured on this Worker.");
   }
 
   const response = await fetch(
-    `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`,
+    `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${workflow}/dispatches`,
     {
       method: "POST",
       headers: {
         Authorization: `Bearer ${env.GITHUB_TOKEN}`,
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "quantnet-cloudflare-hourly-trigger",
+        "User-Agent": "quantnet-cloudflare-trigger",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ ref: REF }),
@@ -25,7 +28,9 @@ async function dispatchWorkflow(env) {
 
   if (!response.ok) {
     const detail = (await response.text()).slice(0, 500);
-    throw new Error(`GitHub dispatch failed: HTTP ${response.status}: ${detail}`);
+    throw new Error(
+      `GitHub dispatch failed for ${workflow}: HTTP ${response.status}: ${detail}`
+    );
   }
 
   return response.status;
@@ -34,9 +39,14 @@ async function dispatchWorkflow(env) {
 export default {
   async scheduled(controller, env, ctx) {
     const startedAt = new Date(controller.scheduledTime).toISOString();
-    const status = await dispatchWorkflow(env);
+    const workflow = WORKFLOWS_BY_CRON[controller.cron];
+    if (!workflow) {
+      console.log(`[${startedAt}] No workflow mapped for cron "${controller.cron}".`);
+      return;
+    }
+    const status = await dispatchWorkflow(env, workflow);
     console.log(
-      `[${startedAt}] Dispatched ${WORKFLOW}@${REF} (HTTP ${status}).`
+      `[${startedAt}] Dispatched ${workflow}@${REF} via "${controller.cron}" (HTTP ${status}).`
     );
   },
 
@@ -51,7 +61,11 @@ export default {
       if (!expected || supplied !== expected) {
         return new Response("forbidden\n", { status: 403 });
       }
-      const status = await dispatchWorkflow(env);
+      const workflow = url.searchParams.get("workflow") || "update-data.yml";
+      if (!Object.values(WORKFLOWS_BY_CRON).includes(workflow)) {
+        return new Response("unknown workflow\n", { status: 400 });
+      }
+      const status = await dispatchWorkflow(env, workflow);
       return new Response(`dispatched (HTTP ${status})\n`, { status: 200 });
     }
     return new Response("Not found\n", { status: 404 });

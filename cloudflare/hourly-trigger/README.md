@@ -1,7 +1,11 @@
 # QuantNet hourly Cloudflare Worker trigger
 
-Cloudflare Worker with a cron trigger (`0 * * * *`, top of every UTC hour) that
-dispatches `.github/workflows/update-data.yml` on `michaelslmn/QuantNet`.
+Cloudflare Worker with two cron triggers:
+
+- `0 * * * *` (top of every UTC hour) dispatches
+  `.github/workflows/update-data.yml` on `michaelslmn/QuantNet`.
+- `*/15 * * * *` (every 15 minutes) dispatches
+  `.github/workflows/paper-trade.yml` (the testnet trading bot).
 
 The workflow itself updates the BTCUSDT 15m futures dataset, evaluates
 HMM + HSMM + Trend Intelligence agreement, sends the Telegram notification when
@@ -62,4 +66,5 @@ With `workers_dev = true` (or a route) and `TRIGGER_KEY` set:
 ```powershell
 curl -X POST "https://quantnet-hourly-trigger.<subdomain>.workers.dev/dispatch" `
   -H "X-Trigger-Key: <TRIGGER_KEY>"
+# Add ?workflow=paper-trade.yml to dispatch the testnet bot instead.
 ```
