@@ -1503,10 +1503,9 @@ liquidity_intelligence:
 # Reads outputs/signals/state.json (last_trade_setup) and never calls real-money
 # endpoints.  The bot enforces one position at a time, TP at 1.0x the 6h
 # forecast volatility, SL beyond the nearest opposite structural (Pine-style
-# candle) order-block zone plus 0.10% buffer, and skips trades with R:R < 1.0,
-# no zone, or when 15m net taker flow does not agree with the model direction
-# (BULL needs positive flow, BEAR needs negative flow). There is no forced
-# holding-time exit; positions stay open until TP/SL or manual close.
+# candle) order-block zone plus 0.10% buffer, and skips trades with R:R < 1.0
+# or no zone. There is no forced holding-time exit; positions stay open until
+# TP/SL or manual close.
 paper_trading:
   base_url: https://testnet.binancefuture.com
   symbol: BTCUSDT

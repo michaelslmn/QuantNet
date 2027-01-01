@@ -798,10 +798,6 @@ default) — never the real-money endpoints. The bot enforces the fixed trade ru
 - skip if there is no valid order-block zone or the recomputed live `R:R < 1.0`
   (the R:R is recomputed from the actual entry mark/fill; the signal-time
   reference R:R is informational only);
-- require the 15m aggressive-flow snapshot to agree with the model direction:
-  `BULL` entries need positive net taker flow (`buy - sell > 0`) and `BEAR`
-  entries need negative net taker flow (`buy - sell < 0`); missing, neutral or
-  conflicting flow blocks the entry;
 - size every new trade with `25%` of current account equity as margin at `25x`
   isolated leverage (notional = margin x 25), recalculated from the live testnet
   account balance before each entry; a fixed margin can still be forced with

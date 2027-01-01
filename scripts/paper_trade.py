@@ -484,7 +484,6 @@ class Signal:
     setup: Mapping[str, Any]
     all_agree: Optional[bool] = None
     last_checked_ms: Optional[int] = None
-    flow_net_notional: Optional[float] = None
 
 
 def load_signal(path: Any) -> Optional[Signal]:
@@ -517,15 +516,6 @@ def load_signal(path: Any) -> Optional[Signal]:
         else (None if all_agree_raw is None else bool(all_agree_raw))
     )
     last_checked_ms = _parse_timestamp_ms(payload.get("last_checked"))
-    liquidity = payload.get("last_liquidity")
-    liquidity = liquidity if isinstance(liquidity, Mapping) else {}
-    flow = liquidity.get("flow")
-    flow = flow if isinstance(flow, Mapping) else {}
-    flow_net_notional = _finite_float(flow.get("net_taker_notional"))
-    if flow_net_notional is None:
-        confirmation = setup.get("flow_confirmation")
-        if isinstance(confirmation, Mapping):
-            flow_net_notional = _finite_float(confirmation.get("net_taker_notional"))
     signal_id = checked_at_text
     if signal_id is None:
         fallback = f"{as_of or ''}|{direction or ''}|{action}"
@@ -540,7 +530,6 @@ def load_signal(path: Any) -> Optional[Signal]:
         setup=setup,
         all_agree=all_agree,
         last_checked_ms=last_checked_ms,
-        flow_net_notional=flow_net_notional,
     )
 
 
@@ -585,15 +574,6 @@ def evaluate_signal(
     direction = str(signal.direction or "").upper()
     if direction != expected_direction:
         return None, "direction_mismatch"
-    flow_net = _finite_float(signal.flow_net_notional)
-    if flow_net is None:
-        return None, "missing_flow"
-    if flow_net == 0:
-        return None, "flow_neutral"
-    if direction == "BULL" and flow_net < 0:
-        return None, "flow_conflict"
-    if direction == "BEAR" and flow_net > 0:
-        return None, "flow_conflict"
     if signal.checked_at_ms is None:
         return None, "missing_signal_timestamp"
     if (

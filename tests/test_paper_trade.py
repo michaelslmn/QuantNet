@@ -66,8 +66,6 @@ def _make_signal_state(
     include_stop=True,
     include_zone=True,
     include_vol=True,
-    include_flow=True,
-    flow_net=None,
     all_agree=None,
     last_checked=None,
 ):
@@ -116,17 +114,6 @@ def _make_signal_state(
         },
         "last_trade_setup": setup,
     }
-    if include_flow:
-        if flow_net is None:
-            flow_net = 2_000_000.0 if direction == "BULL" else -2_000_000.0
-        payload["last_liquidity"] = {
-            "flow": {
-                "buy_notional": 12_000_000.0,
-                "sell_notional": 10_000_000.0,
-                "net_taker_notional": flow_net,
-                "coverage_seconds": 900.0,
-            }
-        }
     payload.setdefault("last_checked", checked_at)
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "signals_state.json"
@@ -597,19 +584,6 @@ def test_evaluate_signal_valid_long_and_short(paper, filters, tmp_path):
         ({"include_vol": False}, "missing_forecast_volatility"),
         ({"include_stop": False}, "no_liquidity_zone"),
         ({"include_zone": False}, "no_liquidity_zone"),
-        ({"include_flow": False}, "missing_flow"),
-        ({"flow_net": 0.0}, "flow_neutral"),
-        ({"flow_net": -2_000_000.0}, "flow_conflict"),
-        (
-            {
-                "action": "ENTER_SHORT",
-                "direction": "BEAR",
-                "zone_low": 50_300.0,
-                "zone_high": 50_500.0,
-                "flow_net": 2_000_000.0,
-            },
-            "flow_conflict",
-        ),
     ],
 )
 def test_evaluate_signal_filters(paper, filters, tmp_path, kwargs, reason):
