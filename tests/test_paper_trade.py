@@ -159,6 +159,7 @@ class FakeClient:
         entry_price=0.0,
         dual=False,
         balance=1000.0,
+        total_balance=None,
         fail_types=None,
         fail_reduce_only=False,
     ):
@@ -177,6 +178,7 @@ class FakeClient:
         }
         self.dual = dual
         self.balance = balance
+        self.total_balance = balance if total_balance is None else total_balance
         self.fail_types = set(fail_types or [])
         self.fail_reduce_only = bool(fail_reduce_only)
         self.calls = []
@@ -211,7 +213,7 @@ class FakeClient:
         self.calls.append(("account_balance",))
         return {
             "available_balance": self.balance,
-            "total_wallet_balance": self.balance,
+            "total_wallet_balance": self.total_balance,
         }
 
     def set_margin_type(self, symbol, margin_type):
@@ -438,6 +440,66 @@ def test_size_position_default_100_margin_25x(paper, filters):
     assert sizing["notional"] == Decimal("2500.000000")
     assert sizing["margin"] == Decimal("100.0")
     assert sizing["leverage"] == Decimal("25")
+
+
+def test_default_config_uses_25_percent_equity_and_25x(paper):
+    cfg = paper.load_config(ROOT / "config" / "default.yaml")
+    pcfg = paper._paper_config(cfg)
+    assert pcfg["margin_pct"] == pytest.approx(25.0)
+    assert pcfg["margin_usdt"] is None
+    assert pcfg["leverage"] == 25
+
+
+def test_paper_config_percent_and_fixed_overrides(paper):
+    percent_cfg = _cfg(margin_pct=25.0)
+    del percent_cfg["paper_trading"]["margin_usdt"]
+    pcfg = paper._paper_config(percent_cfg)
+    assert pcfg["margin_pct"] == pytest.approx(25.0)
+    assert pcfg["margin_usdt"] is None
+    pcfg = paper._paper_config(_cfg(), margin_pct=25.0)
+    assert pcfg["margin_pct"] == pytest.approx(25.0)
+    assert pcfg["margin_usdt"] is None
+    fixed = paper._paper_config(_cfg(), margin_usdt=100.0)
+    assert fixed["margin_usdt"] == pytest.approx(100.0)
+    assert fixed["margin_pct"] is None
+    with pytest.raises(ValueError):
+        paper._paper_config(_cfg(), margin_usdt=100.0, margin_pct=25.0)
+
+
+def test_resolve_margin_uses_total_wallet_equity(paper):
+    info, reason = paper.resolve_margin(
+        margin_pct=25.0,
+        margin_usdt=None,
+        available_balance=4000.0,
+        total_wallet_balance=4000.0,
+    )
+    assert reason is None and info is not None
+    assert info["margin_usdt"] == pytest.approx(1000.0)
+    assert info["capital_usdt"] == pytest.approx(4000.0)
+    assert info["margin_pct"] == pytest.approx(25.0)
+    assert info["method"] == "percent"
+    assert info["capital_source"] == "total_wallet_balance"
+
+    # Falls back to available balance when wallet equity is missing.
+    info, reason = paper.resolve_margin(
+        margin_pct=25.0,
+        margin_usdt=None,
+        available_balance=800.0,
+        total_wallet_balance=None,
+    )
+    assert reason is None and info is not None
+    assert info["margin_usdt"] == pytest.approx(200.0)
+    assert info["capital_source"] == "available_balance"
+
+    # 25% of total equity must be covered by available balance.
+    info, reason = paper.resolve_margin(
+        margin_pct=25.0,
+        margin_usdt=None,
+        available_balance=1000.0,
+        total_wallet_balance=5000.0,
+    )
+    assert reason == "insufficient_balance"
+    assert info is not None and info["margin_usdt"] == pytest.approx(1250.0)
 
 
 def test_size_position_respects_min_notional_and_min_qty(paper, filters):
@@ -698,6 +760,51 @@ def test_cycle_enters_long_with_bracket_and_logs(paper, filters, tmp_path):
     assert summary2["action"] == "position_open"
     assert len([c for c in client.calls if c[0] == "place_order"]) == 3
     assert len(trades2) == 1
+
+
+def test_cycle_enters_with_25_percent_of_equity_at_25x(paper, filters, tmp_path):
+    signal_path = _make_signal_state(tmp_path / "signal")
+    client = FakeClient(paper, filters, now_ms=_now_ms(paper), balance=4000.0)
+    cfg = _cfg(margin_pct=25.0)
+    del cfg["paper_trading"]["margin_usdt"]
+    summary, state, trades, logs = _run(paper, tmp_path, client, signal_path, cfg=cfg)
+    assert summary["action"] == "entered"
+    position = state["open_position"]
+    # 25% of 4000 = 1000 margin, x25 leverage = 25,000 notional / 50,000 = 0.5 BTC.
+    assert position["quantity"] == pytest.approx(0.5)
+    assert position["margin_usdt"] == pytest.approx(1000.0)
+    assert position["margin_pct"] == pytest.approx(25.0)
+    assert position["capital_usdt"] == pytest.approx(4000.0)
+    assert position["capital_source"] == "total_wallet_balance"
+    assert position["margin_method"] == "percent"
+    assert position["notional_usdt"] == pytest.approx(25_000.0)
+    event = trades[0]
+    assert event["margin_usdt"] == pytest.approx(1000.0)
+    assert event["margin_pct"] == pytest.approx(25.0)
+    assert event["capital_usdt"] == pytest.approx(4000.0)
+    assert event["quantity"] == pytest.approx(0.5)
+    assert any("margin $1000.00 @ 25x" in line for line in logs)
+
+
+def test_cycle_skips_when_percent_margin_exceeds_available(paper, filters, tmp_path):
+    signal_path = _make_signal_state(tmp_path / "signal")
+    client = FakeClient(
+        paper,
+        filters,
+        now_ms=_now_ms(paper),
+        balance=100.0,
+        total_balance=1000.0,
+    )
+    cfg = _cfg(margin_pct=25.0)
+    del cfg["paper_trading"]["margin_usdt"]
+    summary, state, trades, logs = _run(paper, tmp_path, client, signal_path, cfg=cfg)
+    assert summary["action"] == "skipped"
+    assert summary["reason"] == "insufficient_balance"
+    assert "250.00 USDT" in state["last_error"]
+    assert "25% of 1000.00 USDT capital" in state["last_error"]
+    assert state["last_processed_signal_id"] is None
+    assert trades == []
+    assert not [c for c in client.calls if c[0] == "place_order"]
 
 
 def test_cycle_enters_short(paper, filters, tmp_path):
@@ -1125,6 +1232,27 @@ def test_preview_signal_reports_plan_and_skips_without_side_effects(paper, filte
     )
     assert summary["action"] == "skipped"
     assert summary["reason"] == "stale_signal"
+
+
+def test_preview_signal_percent_mode_reports_plan_without_private_balance(paper, filters, tmp_path):
+    signal_path = _make_signal_state(tmp_path / "signal")
+    client = FakeClient(paper, filters, now_ms=_now_ms(paper))
+    cfg = _cfg(margin_pct=25.0)
+    del cfg["paper_trading"]["margin_usdt"]
+    logs = []
+    summary = paper.preview_signal(
+        cfg,
+        client,
+        signal_state_path=signal_path,
+        now_ms=_now_ms(paper),
+        log=logs.append,
+    )
+    assert summary["status"] == "ok"
+    assert summary["action"] == "preview"
+    assert summary["sizing"] is None
+    assert summary["size_reason"] == "percent_sizing_requires_live_balance"
+    assert any("percent_sizing_requires_live_balance" in line for line in logs)
+    assert not [c for c in client.calls if c[0] == "place_order"]
 
 
 def test_order_id_supports_algo_id(paper):

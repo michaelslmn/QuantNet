@@ -12,7 +12,8 @@ Trading rules enforced here:
 * take profit at ``entry +/- entry * forecast_volatility`` (1.0x the 6h forecast);
 * stop loss beyond the nearest opposite-side order-block zone + 0.10% buffer;
 * skip when there is no liquidity zone or risk/reward < 1.0;
-* default $100 initial margin at 25x isolated leverage -> $2,500 notional.
+* default 25% of current account equity as initial margin at 25x isolated
+  leverage, recalculated before every new trade.
 
 Credentials are read only from environment variables:
 ``BINANCE_TESTNET_API_KEY`` and ``BINANCE_TESTNET_API_SECRET``.  Use
@@ -49,7 +50,8 @@ DEFAULT_PAPER_CONFIG: Dict[str, Any] = {
     "base_url": "https://testnet.binancefuture.com",
     "symbol": "BTCUSDT",
     "leverage": 25,
-    "margin_usdt": 100.0,
+    "margin_pct": 25.0,
+    "margin_usdt": None,
     "margin_type": "ISOLATED",
     "max_hold_hours": 6.0,
     "min_risk_reward": 1.0,
@@ -196,9 +198,12 @@ def _paper_config(
     cfg: Any,
     *,
     margin_usdt: Optional[float] = None,
+    margin_pct: Optional[float] = None,
     leverage: Optional[int] = None,
     state_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if margin_usdt is not None and margin_pct is not None:
+        raise ValueError("pass only one of margin_usdt or margin_pct")
     raw = _cfg_get(cfg, "paper_trading", {})
     raw_map: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
     merged = dict(DEFAULT_PAPER_CONFIG)
@@ -207,8 +212,20 @@ def _paper_config(
         configured_horizon = _cfg_get(cfg, "volatility_forecast.primary_horizon", None)
         if configured_horizon:
             merged["required_horizon"] = str(configured_horizon)
+    # Backward compatibility: a config with only margin_usdt keeps fixed sizing.
+    if (
+        "margin_pct" not in raw_map
+        and "margin_usdt" in raw_map
+        and margin_usdt is None
+        and margin_pct is None
+    ):
+        merged["margin_pct"] = None
     if margin_usdt is not None:
         merged["margin_usdt"] = float(margin_usdt)
+        merged["margin_pct"] = None
+    if margin_pct is not None:
+        merged["margin_pct"] = float(margin_pct)
+        merged["margin_usdt"] = None
     if leverage is not None:
         merged["leverage"] = int(leverage)
     if state_dir is not None:
@@ -226,10 +243,36 @@ def _paper_config(
     if lev < 1 or lev > 125:
         raise ValueError("paper_trading.leverage must be between 1 and 125")
     out["leverage"] = lev
-    margin = _finite_float(merged["margin_usdt"])
-    if margin is None or margin <= 0:
-        raise ValueError("paper_trading.margin_usdt must be positive")
-    out["margin_usdt"] = margin
+    fixed_margin = (
+        _finite_float(merged.get("margin_usdt"))
+        if merged.get("margin_usdt") is not None
+        else None
+    )
+    margin_pct_value = (
+        _finite_float(merged.get("margin_pct"))
+        if merged.get("margin_pct") is not None
+        else None
+    )
+    if fixed_margin is not None and margin_pct_value is not None:
+        raise ValueError(
+            "paper_trading.margin_pct and paper_trading.margin_usdt are "
+            "mutually exclusive; configure only one"
+        )
+    if fixed_margin is not None:
+        if fixed_margin <= 0:
+            raise ValueError("paper_trading.margin_usdt must be positive")
+        out["margin_usdt"] = fixed_margin
+        out["margin_pct"] = None
+    elif margin_pct_value is not None:
+        if margin_pct_value <= 0 or margin_pct_value > 100:
+            raise ValueError("paper_trading.margin_pct must be between 0 and 100")
+        out["margin_usdt"] = None
+        out["margin_pct"] = margin_pct_value
+    else:
+        raise ValueError(
+            "configure paper_trading.margin_pct (percentage of account equity) "
+            "or paper_trading.margin_usdt (fixed margin)"
+        )
     margin_type = str(merged["margin_type"]).strip().upper()
     if margin_type not in ("ISOLATED", "CROSSED"):
         raise ValueError("paper_trading.margin_type must be ISOLATED or CROSSED")
@@ -629,6 +672,57 @@ def size_position(
         "margin": margin,
         "leverage": lev,
     }, None
+
+
+def resolve_margin(
+    *,
+    margin_pct: Any,
+    margin_usdt: Any,
+    available_balance: Any,
+    total_wallet_balance: Any = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Resolve the initial margin for the next trade.
+
+    Percentage mode (default) uses ``margin_pct`` of account equity:
+    ``total_wallet_balance`` when available, otherwise ``available_balance``.
+    Fixed mode uses ``margin_usdt``.  The returned margin must be covered by
+    ``available_balance``; otherwise the reason is ``insufficient_balance`` and
+    the signal is not consumed.
+    """
+    available = _finite_float(available_balance)
+    if available is None or available <= 0:
+        return None, "invalid_balance"
+    fixed = _finite_float(margin_usdt)
+    pct = _finite_float(margin_pct)
+    if fixed is not None and fixed > 0:
+        margin = fixed
+        capital = available
+        used_pct = margin / capital * 100.0 if capital > 0 else None
+        capital_source = "available_balance"
+    elif pct is not None and pct > 0:
+        total = _finite_float(total_wallet_balance)
+        if total is not None and total > 0:
+            capital = total
+            capital_source = "total_wallet_balance"
+        else:
+            capital = available
+            capital_source = "available_balance"
+        margin = capital * pct / 100.0
+        used_pct = pct
+    else:
+        return None, "invalid_margin_config"
+    if margin <= 0:
+        return None, "invalid_margin"
+    info: Dict[str, Any] = {
+        "margin_usdt": float(margin),
+        "capital_usdt": float(capital),
+        "margin_pct": float(used_pct) if used_pct is not None else None,
+        "capital_source": capital_source,
+        "method": "percent" if pct is not None and fixed is None else "fixed",
+    }
+    if available + 1e-9 < margin:
+        return info, "insufficient_balance"
+    return info, None
 
 
 def parse_position_row(row: Any) -> Optional[Dict[str, Any]]:
@@ -1571,22 +1665,6 @@ def _enter_from_signal(
             "signal_id": signal.signal_id,
             "state_path": str(state_path),
         }
-    sizing, size_reason = size_position(
-        mark_price, filters, pcfg["margin_usdt"], pcfg["leverage"]
-    )
-    if sizing is None:
-        if signal.signal_id is not None:
-            _mark_processed(state, signal.signal_id, str(size_reason), now_ms)
-        state["last_error"] = None
-        _write_state(state_path, state)
-        _log_line(f"Signal {signal.signal_id} skipped: {size_reason}", log)
-        return {
-            "status": "ok",
-            "action": "skipped",
-            "reason": size_reason,
-            "signal_id": signal.signal_id,
-            "state_path": str(state_path),
-        }
     if client.dual_side_position():
         message = (
             "Hedge mode is enabled on the testnet account; switch to one-way mode "
@@ -1610,11 +1688,32 @@ def _enter_from_signal(
     )
     if available is None:
         raise TradingError("Could not read available testnet balance.")
-    if available < float(pcfg["margin_usdt"]):
+    total_wallet = (
+        _finite_float(balance_info.get("total_wallet_balance"))
+        if isinstance(balance_info, Mapping)
+        else None
+    )
+    margin_info, margin_error = resolve_margin(
+        margin_pct=pcfg["margin_pct"],
+        margin_usdt=pcfg["margin_usdt"],
+        available_balance=available,
+        total_wallet_balance=total_wallet,
+    )
+    if margin_info is None:
+        raise TradingError(
+            f"Could not determine testnet margin size: {margin_error or 'unknown error'}"
+        )
+    if margin_error == "insufficient_balance":
         message = (
             f"Insufficient testnet balance: available {available:.2f} USDT < "
-            f"margin {float(pcfg['margin_usdt']):.2f} USDT"
+            f"margin {margin_info['margin_usdt']:.2f} USDT"
         )
+        if pcfg["margin_pct"] is not None:
+            message += (
+                f" ({float(pcfg['margin_pct']):g}% of "
+                f"{margin_info['capital_usdt']:.2f} USDT capital)"
+            )
+        message += "."
         state["last_error"] = message
         _write_state(state_path, state)
         _log_line(message, log)
@@ -1622,6 +1721,22 @@ def _enter_from_signal(
             "status": "skipped",
             "action": "skipped",
             "reason": "insufficient_balance",
+            "signal_id": signal.signal_id,
+            "state_path": str(state_path),
+        }
+    sizing, size_reason = size_position(
+        mark_price, filters, margin_info["margin_usdt"], pcfg["leverage"]
+    )
+    if sizing is None:
+        if signal.signal_id is not None:
+            _mark_processed(state, signal.signal_id, str(size_reason), now_ms)
+        state["last_error"] = None
+        _write_state(state_path, state)
+        _log_line(f"Signal {signal.signal_id} skipped: {size_reason}", log)
+        return {
+            "status": "ok",
+            "action": "skipped",
+            "reason": size_reason,
             "signal_id": signal.signal_id,
             "state_path": str(state_path),
         }
@@ -1735,7 +1850,11 @@ def _enter_from_signal(
         "buffer_pct": plan.buffer_pct,
         "zone": dict(plan.zone),
         "leverage": pcfg["leverage"],
-        "margin_usdt": pcfg["margin_usdt"],
+        "margin_usdt": float(margin_info["margin_usdt"]),
+        "margin_pct": margin_info["margin_pct"],
+        "capital_usdt": margin_info["capital_usdt"],
+        "capital_source": margin_info["capital_source"],
+        "margin_method": margin_info["method"],
         "notional_usdt": float(filled_qty * fill_price),
         "signal_id": signal.signal_id,
         "signal_checked_at": signal.checked_at,
@@ -1940,7 +2059,11 @@ def _enter_from_signal(
         "entry_price": float(fill_price),
         "notional_usdt": float(filled_qty * fill_price),
         "leverage": pcfg["leverage"],
-        "margin_usdt": pcfg["margin_usdt"],
+        "margin_usdt": float(margin_info["margin_usdt"]),
+        "margin_pct": margin_info["margin_pct"],
+        "capital_usdt": margin_info["capital_usdt"],
+        "capital_source": margin_info["capital_source"],
+        "margin_method": margin_info["method"],
         "take_profit": float(bracket.take_profit),
         "stop_loss": float(bracket.stop_loss),
         "risk_reward_ratio": bracket.risk_reward,
@@ -1960,7 +2083,7 @@ def _enter_from_signal(
     _log_line(
         f"Opened {side_name} {filled_qty} {symbol} @ {fill_price:.2f} | "
         f"TP {bracket.take_profit} | SL {bracket.stop_loss} | "
-        f"R:R {bracket.risk_reward:.2f} | margin ${float(pcfg['margin_usdt']):.2f} "
+        f"R:R {bracket.risk_reward:.2f} | margin ${float(margin_info['margin_usdt']):.2f} "
         f"@ {pcfg['leverage']}x | signal {signal.signal_id}",
         log,
     )
@@ -1980,6 +2103,7 @@ def run_cycle(
     state_dir: Any = None,
     now_ms: Optional[int] = None,
     margin_usdt: Optional[float] = None,
+    margin_pct: Optional[float] = None,
     leverage: Optional[int] = None,
     log: Callable[[str], None] = print,
 ) -> Dict[str, Any]:
@@ -1987,6 +2111,7 @@ def run_cycle(
         pcfg = _paper_config(
             cfg,
             margin_usdt=margin_usdt,
+            margin_pct=margin_pct,
             leverage=leverage,
             state_dir=str(state_dir) if state_dir is not None else None,
         )
@@ -2099,11 +2224,17 @@ def preview_signal(
     signal_state_path: Any = None,
     now_ms: Optional[int] = None,
     margin_usdt: Optional[float] = None,
+    margin_pct: Optional[float] = None,
     leverage: Optional[int] = None,
     log: Callable[[str], None] = print,
 ) -> Dict[str, Any]:
     try:
-        pcfg = _paper_config(cfg, margin_usdt=margin_usdt, leverage=leverage)
+        pcfg = _paper_config(
+            cfg,
+            margin_usdt=margin_usdt,
+            margin_pct=margin_pct,
+            leverage=leverage,
+        )
     except Exception as exc:
         message = f"configuration error: {type(exc).__name__}: {exc}"
         _log_line(message, log)
@@ -2162,9 +2293,14 @@ def preview_signal(
             "reason": reason,
             "signal_id": signal.signal_id,
         }
-    sizing, size_reason = size_position(
-        mark_price, filters, pcfg["margin_usdt"], pcfg["leverage"]
-    )
+    if pcfg["margin_usdt"] is None:
+        sizing, size_reason = None, "percent_sizing_requires_live_balance"
+        preview_margin = None
+    else:
+        sizing, size_reason = size_position(
+            mark_price, filters, pcfg["margin_usdt"], pcfg["leverage"]
+        )
+        preview_margin = pcfg["margin_usdt"]
     _log_line(
         f"Dry-run plan: {plan.side} entry~{mark_price:.2f} "
         f"TP {plan.bracket.take_profit} SL {plan.bracket.stop_loss} "
@@ -2180,7 +2316,7 @@ def preview_signal(
             f"Dry-run sizing: qty "
             f"{_format_decimal_step(sizing['quantity'], filters.step_size)} {symbol} "
             f"notional ${float(sizing['notional']):.2f} "
-            f"margin ${float(pcfg['margin_usdt']):.2f} @ {pcfg['leverage']}x",
+            f"margin ${float(preview_margin):.2f} @ {pcfg['leverage']}x",
             log,
         )
     _log_line(
@@ -2227,10 +2363,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override paper_trading.state_dir (default outputs/paper_trading).",
     )
     parser.add_argument(
+        "--margin-pct",
+        type=float,
+        default=None,
+        help=(
+            "Override paper_trading.margin_pct (percent of account equity used "
+            "as margin per trade; default 25)."
+        ),
+    )
+    parser.add_argument(
         "--margin-usdt",
         type=float,
         default=None,
-        help="Override paper_trading.margin_usdt (initial margin per trade).",
+        help=(
+            "Override sizing with a fixed initial margin per trade "
+            "(disables margin_pct)."
+        ),
     )
     parser.add_argument(
         "--leverage",
@@ -2263,6 +2411,7 @@ def main(argv: Optional[Any] = None) -> int:
         pcfg = _paper_config(
             cfg,
             margin_usdt=args.margin_usdt,
+            margin_pct=args.margin_pct,
             leverage=args.leverage,
             state_dir=args.state_dir,
         )
@@ -2286,6 +2435,7 @@ def main(argv: Optional[Any] = None) -> int:
             client,
             signal_state_path=signal_path,
             margin_usdt=args.margin_usdt,
+            margin_pct=args.margin_pct,
             leverage=args.leverage,
             log=print,
         )
@@ -2317,6 +2467,7 @@ def main(argv: Optional[Any] = None) -> int:
             signal_state_path=signal_path,
             state_dir=state_dir,
             margin_usdt=args.margin_usdt,
+            margin_pct=args.margin_pct,
             leverage=args.leverage,
             log=print,
         )
@@ -2324,9 +2475,13 @@ def main(argv: Optional[Any] = None) -> int:
     if args.once:
         summary = run_cycle_once()
         return 0 if summary.get("status") in ("ok", "skipped") else 1
+    if pcfg["margin_pct"] is not None:
+        sizing_desc = f"{float(pcfg['margin_pct']):g}% of equity as margin"
+    else:
+        sizing_desc = f"margin=${float(pcfg['margin_usdt']):.2f}"
     print(
         f"QuantNet testnet trader started: {base_url} {pcfg['symbol']} "
-        f"{pcfg['leverage']}x margin=${float(pcfg['margin_usdt']):.2f} "
+        f"{pcfg['leverage']}x {sizing_desc} "
         f"poll={pcfg['poll_seconds']}s; press Ctrl+C to stop."
     )
     try:

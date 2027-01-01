@@ -790,7 +790,10 @@ default) — never the real-money endpoints. The bot enforces the fixed trade ru
 - stop loss beyond the nearest opposite order-block zone plus `0.10%` buffer
   (below the demand-zone low for longs, above the supply-zone high for shorts);
 - skip if there is no liquidity zone or the recomputed `R:R < 1.0`;
-- default `$100` initial margin at `25x` isolated leverage (`$2,500` notional).
+- size every new trade with `25%` of current account equity as margin at `25x`
+  isolated leverage (notional = margin x 25), recalculated from the live testnet
+  account balance before each entry; a fixed margin can still be forced with
+  `--margin-usdt` for testing.
 
 A setup is only eligible when the latest check still has all three models agreeing
 (`last_agreement.all_agree == true`), `last_checked` matches the signal's
@@ -825,8 +828,10 @@ defaults live under `paper_trading:` in `config/default.yaml`.
    python scripts/paper_trade.py --once
    python scripts/paper_trade.py
    ```
-   Useful overrides: `--signal-state`, `--state-dir`, `--margin-usdt`, `--leverage`,
-   `--config`. Stop the loop with Ctrl+C. Before the first hourly workflow run after a
+   Useful overrides: `--signal-state`, `--state-dir`, `--margin-pct`, `--margin-usdt`,
+   `--leverage`, `--config`. Dry-run cannot read the private account balance, so in
+   percentage sizing mode it reports the plan without a quantity unless you pass
+   `--margin-usdt` to preview a fixed notional. Stop the loop with Ctrl+C. Before the first hourly workflow run after a
    schema change, `outputs/signals/state.json` may not contain `last_trade_setup`; the
    bot logs "No trade_setup in signal state; waiting" and does nothing until one is
    written.
@@ -872,7 +877,8 @@ Notes:
 - If the testnet secrets are not configured, scheduled runs skip cleanly instead of
   failing.
 
-The testnet account needs enough fake USDT for the configured margin. The bot does not
+The testnet account needs enough available fake USDT to cover the configured margin
+(25% of account equity by default). The bot does not
 place real-money orders and does not guarantee testnet fills; it is for validating
 execution, bracket placement and time-stop behaviour before any live discussion.
 

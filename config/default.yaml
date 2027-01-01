@@ -1495,9 +1495,11 @@ paper_trading:
   base_url: https://testnet.binancefuture.com
   symbol: BTCUSDT
   leverage: 25
-  # Fixed initial margin per trade.  notional = margin_usdt * leverage
-  # (default: $100 margin -> $2,500 notional at 25x).
-  margin_usdt: 100.0
+  # Each new trade uses margin_pct% of current account equity as isolated
+  # margin, recalculated from the live testnet account balance before entry:
+  # margin = equity * margin_pct / 100; notional = margin * leverage
+  # (default: 25% of equity at 25x leverage).
+  margin_pct: 25.0
   margin_type: ISOLATED
   max_hold_hours: 6.0
   min_risk_reward: 1.0
