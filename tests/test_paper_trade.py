@@ -597,7 +597,6 @@ def test_evaluate_signal_valid_long_and_short(paper, filters, tmp_path):
         ({"include_vol": False}, "missing_forecast_volatility"),
         ({"include_stop": False}, "no_liquidity_zone"),
         ({"include_zone": False}, "no_liquidity_zone"),
-        ({"setup_rr": 0.5}, "rr_below_min"),
         ({"include_flow": False}, "missing_flow"),
         ({"flow_net": 0.0}, "flow_neutral"),
         ({"flow_net": -2_000_000.0}, "flow_conflict"),
@@ -626,6 +625,26 @@ def test_evaluate_signal_filters(paper, filters, tmp_path, kwargs, reason):
         vol_multiple=1.0,
     )
     assert plan is None and got == reason
+
+
+def test_evaluate_signal_ignores_stale_setup_rr_and_uses_live_mark(paper, filters, tmp_path):
+    # Setup R:R was computed at the signal reference and can be stale by entry;
+    # the executor must rely on the bracket recomputed at the live mark.
+    signal_path = _make_signal_state(tmp_path, setup_rr=0.5)
+    signal = paper.load_signal(signal_path)
+    plan, reason = paper.evaluate_signal(
+        signal,
+        mark_price=50_000.0,
+        now_ms=_now_ms(paper),
+        filters=filters,
+        max_age_minutes=90.0,
+        min_risk_reward=1.0,
+        vol_multiple=1.0,
+    )
+    assert reason is None
+    assert plan is not None
+    assert plan.bracket.risk_reward >= 1.0
+    assert signal.setup["risk_reward_ratio"] == 0.5
 
 
 def test_evaluate_signal_recomputes_rr_at_mark(paper, filters, tmp_path):
@@ -867,7 +886,6 @@ def test_cycle_enters_short(paper, filters, tmp_path):
         ({"horizon": "1h"}, "unsupported_horizon", "ok"),
         ({"include_vol": False}, "missing_forecast_volatility", "ok"),
         ({"include_stop": False}, "no_liquidity_zone", "ok"),
-        ({"setup_rr": 0.5}, "rr_below_min", "ok"),
         ({"zone_low": 48_000.0, "zone_high": 48_200.0, "setup_rr": None}, "rr_below_min", "ok"),
         ({"checked_at": "2027-01-01T03:00:00+00:00"}, "stale_signal", "ok"),
         (

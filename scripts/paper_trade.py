@@ -627,9 +627,6 @@ def evaluate_signal(
         buffer_pct = DEFAULT_STOP_BUFFER_PCT
     if buffer_pct < 0:
         return None, "invalid_stop_buffer"
-    setup_rr = _finite_float(setup.get("risk_reward_ratio"))
-    if setup_rr is not None and setup_rr < float(min_risk_reward) - 1e-9:
-        return None, "rr_below_min"
     mark = _finite_float(mark_price)
     if mark is None or mark <= 0:
         return None, "invalid_mark_price"
