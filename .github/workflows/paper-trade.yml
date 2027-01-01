@@ -4,7 +4,7 @@ on:
   # Each run performs one management/signal cycle, then exits. GitHub's scheduler
   # is best-effort and may delay a run by a few minutes.
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:

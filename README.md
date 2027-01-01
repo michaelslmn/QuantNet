@@ -834,7 +834,7 @@ defaults live under `paper_trading:` in `config/default.yaml`.
 ### Run it online for free (GitHub Actions)
 
 The scheduled workflow `.github/workflows/paper-trade.yml` runs the bot online every
-five minutes without keeping your PC on. Each run performs one cycle
+15 minutes without keeping your PC on. Each run performs one cycle
 (`python scripts/paper_trade.py --once`) and exits.
 
 1. Keep the GitHub repository **public**. Standard GitHub-hosted Actions minutes are
