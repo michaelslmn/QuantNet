@@ -1125,3 +1125,252 @@ def test_preview_signal_reports_plan_and_skips_without_side_effects(paper, filte
     )
     assert summary["action"] == "skipped"
     assert summary["reason"] == "stale_signal"
+
+
+def test_order_id_supports_algo_id(paper):
+    assert paper._order_id({"algoId": 123456789}) == 123456789
+    assert paper._order_id({"orderId": 987}) == 987
+    assert paper._order_id({}) is None
+
+
+def test_binance_client_routes_conditional_orders_to_algo_api(paper, monkeypatch):
+    client = paper.BinanceFuturesClient(api_key="k", api_secret="s")
+    captured = []
+
+    def fake_request(method, path, params=None, *, signed=False):
+        captured.append((method, path, dict(params or {}), signed))
+        if path == "/fapi/v1/algoOrder":
+            return {"algoId": 777, "algoStatus": "NEW", "orderType": "STOP_MARKET"}
+        if path == "/fapi/v1/order":
+            return {"orderId": 888, "status": "FILLED"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(client, "_request", fake_request)
+
+    tp = client.place_order(
+        "BTCUSDT",
+        "SELL",
+        "TAKE_PROFIT_MARKET",
+        stop_price="50734.6",
+        close_position=True,
+        working_type="MARK_PRICE",
+    )
+    assert tp["algoId"] == 777
+    method, path, params, signed = captured[-1]
+    assert (method, path, signed) == ("POST", "/fapi/v1/algoOrder", True)
+    assert params == {
+        "algoType": "CONDITIONAL",
+        "symbol": "BTCUSDT",
+        "side": "SELL",
+        "type": "TAKE_PROFIT_MARKET",
+        "triggerprice": "50734.6",
+        "closePosition": "true",
+        "workingType": "MARK_PRICE",
+    }
+    assert "stopPrice" not in params
+
+    sl = client.place_order(
+        "BTCUSDT",
+        "SELL",
+        "STOP_MARKET",
+        stop_price="49450.5",
+        close_position=True,
+        working_type="MARK_PRICE",
+    )
+    assert sl["algoId"] == 777
+    method, path, params, signed = captured[-1]
+    assert (method, path, signed) == ("POST", "/fapi/v1/algoOrder", True)
+    assert params["type"] == "STOP_MARKET"
+    assert params["triggerprice"] == "49450.5"
+
+    entry = client.place_order(
+        "BTCUSDT",
+        "BUY",
+        "MARKET",
+        quantity="0.0505",
+        new_order_resp_type="RESULT",
+    )
+    assert entry["orderId"] == 888
+    method, path, params, signed = captured[-1]
+    assert (method, path, signed) == ("POST", "/fapi/v1/order", True)
+    assert params["quantity"] == "0.0505"
+    assert params["newOrderRespType"] == "RESULT"
+
+
+def test_binance_client_cancel_all_cancels_algo_orders(paper, monkeypatch):
+    client = paper.BinanceFuturesClient(api_key="k", api_secret="s")
+    calls = []
+
+    def fake_request(method, path, params=None, *, signed=False):
+        calls.append((method, path, dict(params or {})))
+        if path == "/fapi/v1/allOpenOrders":
+            return {"code": 200, "msg": "done"}
+        if path == "/fapi/v1/openAlgoOrders":
+            return [
+                {"algoId": 111},
+                {"clientAlgoId": "client-222"},
+                {"unexpected": "skip"},
+            ]
+        if path == "/fapi/v1/algoOrder":
+            return {"code": "200", "msg": "success"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    result = client.cancel_all_open_orders("BTCUSDT")
+    assert result["code"] == 200
+    assert ("DELETE", "/fapi/v1/allOpenOrders", {"symbol": "BTCUSDT"}) in calls
+    algo_deletes = [
+        params
+        for method, path, params in calls
+        if method == "DELETE" and path == "/fapi/v1/algoOrder"
+    ]
+    assert algo_deletes == [{"algoid": "111"}, {"clientalgoid": "client-222"}]
+
+
+def test_binance_client_cancel_all_attempts_both_and_reports_errors(paper, monkeypatch):
+    client = paper.BinanceFuturesClient(api_key="k", api_secret="s")
+    calls = []
+
+    def fake_request(method, path, params=None, *, signed=False):
+        calls.append((method, path, dict(params or {})))
+        if path == "/fapi/v1/allOpenOrders":
+            raise paper.BinanceAPIError("regular cancel failed", endpoint=path)
+        if path == "/fapi/v1/openAlgoOrders":
+            return [{"algoId": 111}, {"algoId": 222}]
+        if path == "/fapi/v1/algoOrder":
+            if str((params or {}).get("algoid")) == "222":
+                raise paper.BinanceAPIError("algo cancel failed", endpoint=path)
+            return {"code": "200"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    with pytest.raises(paper.BinanceAPIError) as exc_info:
+        client.cancel_all_open_orders("BTCUSDT")
+    assert "regular cancel failed" in str(exc_info.value)
+    assert "algo 222" in str(exc_info.value)
+    assert [p for m, path, p in calls if path == "/fapi/v1/algoOrder"] == [
+        {"algoid": "111"},
+        {"algoid": "222"},
+    ]
+
+
+class AlgoStatusClient:
+    def __init__(self, paper, start_ms):
+        self.paper = paper
+        self.start_ms = start_ms
+        self.calls = []
+
+    def get_algo_order(self, symbol, algo_id):
+        self.calls.append(("get_algo_order", symbol, algo_id))
+        if str(algo_id) == "111":
+            return {
+                "algoId": 111,
+                "algoStatus": "FINISHED",
+                "actualOrderId": "999",
+                "actualPrice": "50734.6",
+                "actualQty": "0.05",
+            }
+        if str(algo_id) == "222":
+            return {
+                "algoId": 222,
+                "algoStatus": "NEW",
+                "actualOrderId": "",
+                "actualPrice": "0.000000",
+                "actualQty": "0",
+            }
+        if str(algo_id) == "333":
+            return {
+                "algoId": 333,
+                "algoStatus": "FINISHED",
+                "actualOrderId": "",
+                "actualPrice": "49450.5",
+                "actualQty": "0.05",
+            }
+        return {"algoStatus": "CANCELED"}
+
+    def get_order(self, symbol, order_id):
+        self.calls.append(("get_order", symbol, order_id))
+        if str(order_id) == "999":
+            return {
+                "orderId": 999,
+                "status": "FILLED",
+                "avgPrice": "50734.7",
+                "executedQty": "0.05",
+                "cumQuote": "2536.735",
+            }
+        return {"status": "NEW"}
+
+    def cancel_all_open_orders(self, symbol):
+        self.calls.append(("cancel_all_open_orders", symbol))
+        return {"code": 200}
+
+    def premium_index(self, symbol):
+        return {"symbol": symbol, "markPrice": "50000.0"}
+
+    def user_trades(self, symbol, limit=50):
+        return [
+            {
+                "time": self.start_ms + 1000,
+                "realizedPnl": "36.735",
+                "commission": "0.02",
+            }
+        ]
+
+
+def test_protection_order_fill_handles_algo_trigger_and_child(paper):
+    start_ms = _now_ms(paper)
+    client = AlgoStatusClient(paper, start_ms)
+    assert paper._protection_order_fill(client, "BTCUSDT", 111) == (
+        "FILLED",
+        True,
+        50734.7,
+    )
+    assert paper._protection_order_fill(client, "BTCUSDT", 222) == (
+        "NEW",
+        False,
+        None,
+    )
+    assert paper._protection_order_fill(client, "BTCUSDT", 333) == (
+        "FINISHED",
+        True,
+        49450.5,
+    )
+    assert paper._protection_order_fill(client, "BTCUSDT", 444) == (
+        "CANCELED",
+        False,
+        None,
+    )
+    assert ("get_order", "BTCUSDT", "999") in client.calls
+    assert ("get_order", "BTCUSDT", 333) not in client.calls
+
+
+def test_reconcile_closed_position_with_algo_protection_exit(paper):
+    start_ms = _now_ms(paper)
+    client = AlgoStatusClient(paper, start_ms)
+    local = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "direction": "BULL",
+        "quantity": 0.05,
+        "entry_price": 50000.0,
+        "entry_time_ms": start_ms,
+        "opened_at": NOW_ISO,
+        "take_profit": 50734.6,
+        "stop_loss": 49450.5,
+        "signal_id": NOW_ISO,
+        "entry_order_id": 1,
+        "tp_order_id": 111,
+        "sl_order_id": 222,
+    }
+    event = paper._reconcile_closed_position(
+        client, local, "BTCUSDT", start_ms + 1_800_000, log=lambda _line: None
+    )
+    assert event["exit_reason"] == "take_profit"
+    assert event["exit_price"] == pytest.approx(50734.7)
+    assert event["price_pnl_usdt"] == pytest.approx((50734.7 - 50000.0) * 0.05)
+    assert event["realized_pnl_usdt"] == pytest.approx(36.715)
+    assert event["order_statuses"] == {
+        "stop_loss": "NEW",
+        "take_profit": "FILLED",
+    }
+    assert ("cancel_all_open_orders", "BTCUSDT") in client.calls

@@ -906,6 +906,34 @@ class BinanceFuturesClient:
         working_type: Optional[str] = None,
         new_order_resp_type: Optional[str] = None,
     ) -> Dict[str, Any]:
+        normalized_type = str(order_type).upper()
+        if normalized_type in ("STOP_MARKET", "TAKE_PROFIT_MARKET"):
+            # Binance moved conditional FUTURES orders to the Algo Order API.
+            # The endpoint uses lowercase "triggerprice" rather than stopPrice.
+            algo_params: Dict[str, Any] = {
+                "algoType": "CONDITIONAL",
+                "symbol": symbol,
+                "side": side,
+                "type": order_type,
+            }
+            if stop_price is not None:
+                algo_params["triggerprice"] = str(stop_price)
+            if quantity is not None:
+                algo_params["quantity"] = str(quantity)
+            if close_position:
+                algo_params["closePosition"] = "true"
+            if reduce_only:
+                algo_params["reduceOnly"] = "true"
+            if working_type is not None:
+                algo_params["workingType"] = working_type
+            payload = self._request(
+                "POST", "/fapi/v1/algoOrder", algo_params, signed=True
+            )
+            if isinstance(payload, Mapping):
+                return dict(payload)
+            raise BinanceAPIError(
+                "Invalid algo order response", endpoint="/fapi/v1/algoOrder"
+            )
         params: Dict[str, Any] = {
             "symbol": symbol,
             "side": side,
@@ -928,10 +956,78 @@ class BinanceFuturesClient:
             return dict(payload)
         raise BinanceAPIError("Invalid order response", endpoint="/fapi/v1/order")
 
-    def cancel_all_open_orders(self, symbol: str) -> Any:
-        return self._request(
-            "DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol}, signed=True
+    def open_algo_orders(self, symbol: str) -> List[Dict[str, Any]]:
+        payload = self._request(
+            "GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol}, signed=True
         )
+        if isinstance(payload, list):
+            return [dict(item) for item in payload if isinstance(item, Mapping)]
+        return []
+
+    def get_algo_order(self, symbol: str, algo_id: Any) -> Dict[str, Any]:
+        payload = self._request(
+            "GET", "/fapi/v1/algoOrder", {"algoid": str(algo_id)}, signed=True
+        )
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        raise BinanceAPIError(
+            "Invalid algo order query response", endpoint="/fapi/v1/algoOrder"
+        )
+
+    def cancel_algo_order(
+        self,
+        symbol: str,
+        *,
+        algo_id: Any = None,
+        client_algo_id: Any = None,
+    ) -> Any:
+        if algo_id not in (None, ""):
+            params: Dict[str, Any] = {"algoid": str(algo_id)}
+        elif client_algo_id not in (None, ""):
+            params = {"clientalgoid": str(client_algo_id)}
+        else:
+            raise BinanceAPIError(
+                "An algoId or clientAlgoId is required to cancel an algo order.",
+                endpoint="/fapi/v1/algoOrder",
+            )
+        return self._request("DELETE", "/fapi/v1/algoOrder", params, signed=True)
+
+    def cancel_all_open_orders(self, symbol: str) -> Any:
+        errors: List[str] = []
+        result: Any = {"code": 200, "msg": "success"}
+        try:
+            regular = self._request(
+                "DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol}, signed=True
+            )
+            if regular is not None:
+                result = regular
+        except Exception as exc:
+            errors.append(f"regular: {type(exc).__name__}: {exc}")
+        try:
+            for order in self.open_algo_orders(symbol):
+                algo_id = order.get("algoId")
+                client_algo_id = order.get("clientAlgoId")
+                if algo_id in (None, "") and client_algo_id in (None, ""):
+                    continue
+                try:
+                    self.cancel_algo_order(
+                        symbol,
+                        algo_id=algo_id,
+                        client_algo_id=client_algo_id if algo_id in (None, "") else None,
+                    )
+                except Exception as exc:
+                    errors.append(
+                        f"algo {algo_id or client_algo_id}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+        except Exception as exc:
+            errors.append(f"openAlgoOrders: {type(exc).__name__}: {exc}")
+        if errors:
+            raise BinanceAPIError(
+                "Cancel all open orders incomplete: " + "; ".join(errors),
+                endpoint="/fapi/v1/allOpenOrders",
+            )
+        return result
 
     def get_order(self, symbol: str, order_id: Any) -> Dict[str, Any]:
         payload = self._request(
@@ -988,8 +1084,10 @@ def _append_trade(path: Path, event: Mapping[str, Any]) -> None:
 
 
 def _order_id(order: Any) -> Optional[Any]:
-    if isinstance(order, Mapping) and order.get("orderId") is not None:
-        return order.get("orderId")
+    if isinstance(order, Mapping):
+        for key in ("algoId", "orderId"):
+            if order.get(key) is not None:
+                return order.get(key)
     return None
 
 
@@ -1171,6 +1269,61 @@ def _closed_summary(event: Mapping[str, Any]) -> Dict[str, Any]:
     return {key: event.get(key) for key in keys}
 
 
+def _protection_order_fill(
+    client: Any,
+    symbol: str,
+    order_id: Any,
+) -> Tuple[Optional[str], bool, Optional[float]]:
+    """Return ``(status, filled, fill_price)`` for a regular or algo order.
+
+    Conditional TP/SL orders live on the Algo Order API.  When triggered, the
+    algo record carries ``actualOrderId`` / ``actualQty`` / ``actualPrice``; the
+    child regular order is queried as well for the authoritative fill price.
+    Older/fake clients may only implement ``get_order``.
+    """
+    order: Optional[Mapping[str, Any]] = None
+    if hasattr(client, "get_algo_order"):
+        try:
+            candidate = client.get_algo_order(symbol, order_id)
+            if isinstance(candidate, Mapping):
+                order = candidate
+        except Exception:
+            order = None
+    if order is None:
+        try:
+            candidate = client.get_order(symbol=symbol, order_id=order_id)
+            if isinstance(candidate, Mapping):
+                order = candidate
+        except Exception:
+            return None, False, None
+    if not isinstance(order, Mapping):
+        return None, False, None
+    status = str(order.get("status") or order.get("algoStatus") or "").upper()
+    actual_order_id = order.get("actualOrderId")
+    actual_qty = _finite_float(order.get("actualQty"))
+    actual_price = _finite_float(order.get("actualPrice"))
+    if actual_order_id not in (None, "", 0, "0", "0.0"):
+        try:
+            child = client.get_order(symbol=symbol, order_id=actual_order_id)
+        except Exception:
+            child = None
+        if isinstance(child, Mapping):
+            child_status = str(child.get("status") or "").upper()
+            child_qty = _finite_float(child.get("executedQty")) or 0.0
+            child_price = _order_avg_price(child)
+            if child_status:
+                status = child_status or status
+            if child_status == "FILLED" or child_qty > 0:
+                return status or "FILLED", True, child_price or actual_price
+    if status == "FILLED":
+        return status, True, _order_avg_price(order) or actual_price
+    if actual_qty is not None and actual_qty > 0:
+        return status or "FILLED", True, actual_price
+    if status in {"FINISHED", "TRIGGERED"} and actual_price is not None and actual_price > 0:
+        return status, True, actual_price
+    return status or None, False, None
+
+
 def _reconcile_closed_position(
     client: Any,
     local: Mapping[str, Any],
@@ -1186,18 +1339,12 @@ def _reconcile_closed_position(
         order_id = local.get(key)
         if order_id is None:
             continue
-        try:
-            order = client.get_order(symbol=symbol, order_id=order_id)
-        except Exception:
-            continue
-        if not isinstance(order, Mapping):
-            continue
-        status = str(order.get("status") or "").upper()
-        statuses[label] = status
-        if status == "FILLED":
+        status, filled, price = _protection_order_fill(client, symbol, order_id)
+        if status:
+            statuses[label] = status
+        if filled:
             if exit_reason == "closed_external":
                 exit_reason = label
-            price = _order_avg_price(order)
             if (exit_price is None or exit_price <= 0) and price is not None and price > 0:
                 exit_price = price
     if exit_price is None or exit_price <= 0:
