@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: hourly-data-signals
@@ -85,3 +86,9 @@ jobs:
           git commit -m "chore: record hourly BTCUSDT 15m direction signals"
           git pull --rebase origin main
           git push
+
+      - name: Trigger testnet bot for the new signal
+        if: ${{ !inputs.list_chats && !inputs.test_telegram }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run paper-trade.yml --ref main --repo "${{ github.repository }}"
