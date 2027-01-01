@@ -1469,6 +1469,23 @@ liquidity_intelligence:
     coverage_file: coverage.json
     metadata_file: metadata.json
 
+  # Compact live REST snapshot attached to hourly Telegram agreement alerts and
+  # the structured trade setup written to outputs/signals/history.jsonl.
+  snapshot:
+    flow_window_minutes: 15
+    trade_page_limit: 1000
+    max_trade_pages: 12
+    large_trade_min_usdt: 100000
+    largest_prints: 5
+    wall_top_n: 5
+    # 0 = individual price levels; >0 merges nearby levels into a zone band.
+    wall_cluster_pct: 0.0
+    wall_max_distance_pct: 2.0
+    wall_separation_pct: 0.05
+    min_wall_notional_usdt: 250000
+    depth_bps: 25
+    stop_buffer_pct: 0.10
+
 sentiment_intelligence:
   enabled: true
   symbol: BTCUSDT

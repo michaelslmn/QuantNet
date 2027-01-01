@@ -6,8 +6,11 @@ with ``--once`` from a cron schedule.  Each run:
 
 1. incrementally updates ``data/sincestart.parquet`` from Binance futures;
 2. computes HMM / HSMM / Trend agreement via :mod:`src.signals`;
-3. appends a compact row to ``outputs/signals/history.jsonl``;
-4. records dedupe state in ``outputs/signals/state.json``.
+3. on agreement, attaches the latest 6h volatility forecast and a live REST
+   liquidity snapshot (order-book depth, walls, aggressive flow, large prints,
+   open interest, funding) plus a non-executing TP/SL trade setup;
+4. appends a compact row to ``outputs/signals/history.jsonl``;
+5. records dedupe state in ``outputs/signals/state.json``.
 
 Telegram delivery is opt-in. It fires only when ``TELEGRAM_BOT_TOKEN`` and at
 least one chat id (``TELEGRAM_CHAT_ID`` and/or comma-separated
@@ -100,6 +103,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-download",
         action="store_true",
         help="Evaluate the existing file only (useful offline or for tests).",
+    )
+    parser.add_argument(
+        "--no-liquidity",
+        action="store_true",
+        help="Skip the live REST liquidity snapshot attached to agreement alerts.",
     )
     parser.add_argument(
         "--test-telegram",
@@ -553,20 +561,339 @@ def _volatility_line(volatility: Optional[Mapping[str, Any]]) -> str:
     return line
 
 
+def notification_liquidity(
+    cfg: Any,
+    *,
+    enabled: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Fetch one live REST liquidity snapshot for an agreement notification.
+
+    Never raises: network/relay failures leave the signal alert intact and the
+    message prints ``Liquidity: N/A`` while the structured record keeps errors.
+    """
+    if not enabled:
+        return None
+    try:
+        from src.liquidity_intelligence.config import settings_from_config
+        from src.liquidity_intelligence.snapshot import collect_live_snapshot
+
+        settings = settings_from_config(cfg)
+        if not bool(getattr(settings, "enabled", True)):
+            return None
+        return collect_live_snapshot(settings)
+    except Exception as exc:
+        print(
+            f"Liquidity snapshot failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _fmt_price(value: Any) -> str:
+    number = _finite_float(value)
+    if number is None:
+        return "N/A"
+    if abs(number) >= 1000:
+        text = f"{number:,.1f}"
+        return text[:-2] if text.endswith(".0") else text
+    text = f"{number:,.2f}"
+    return text.rstrip("0").rstrip(".")
+
+
+def _fmt_usd_compact(value: Any) -> str:
+    number = _finite_float(value)
+    if number is None:
+        return "N/A"
+    sign = "-" if number < 0 else ""
+    amount = abs(number)
+    if amount >= 1_000_000_000:
+        return f"{sign}${amount / 1_000_000_000:.2f}B"
+    if amount >= 1_000_000:
+        return f"{sign}${amount / 1_000_000:.2f}M"
+    if amount >= 1_000:
+        return f"{sign}${amount / 1_000:.1f}k"
+    return f"{sign}${amount:.0f}"
+
+
+def _fmt_qty_compact(value: Any) -> str:
+    number = _finite_float(value)
+    if number is None:
+        return "N/A"
+    amount = abs(number)
+    if amount >= 1_000_000:
+        return f"{number / 1_000_000:.2f}M"
+    if amount >= 1_000:
+        return f"{number / 1_000:.1f}k"
+    return f"{number:,.2f}"
+
+
+def _fmt_zone(zone: Optional[Mapping[str, Any]]) -> str:
+    if not zone:
+        return "N/A"
+    low_value = _finite_float(zone.get("low"))
+    high_value = _finite_float(zone.get("high"))
+    if (
+        low_value is not None
+        and high_value is not None
+        and abs(high_value - low_value) <= max(1e-9, abs(low_value) * 1e-9)
+    ):
+        price = _fmt_price(low_value)
+    else:
+        price = f"{_fmt_price(low_value)}-{_fmt_price(high_value)}"
+    notional = _fmt_usd_compact(zone.get("notional_usdt"))
+    return f"{price} ({notional})"
+
+
+def _liquidity_lines(liquidity: Optional[Mapping[str, Any]]) -> List[str]:
+    if not liquidity or not bool(liquidity.get("available", True)):
+        return ["Liquidity: N/A"]
+    lines: List[str] = []
+    captured = liquidity.get("captured_at")
+    stamp = ""
+    if captured:
+        try:
+            ts = pd.Timestamp(captured)
+            ts = ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
+            stamp = " @ " + ts.strftime("%Y-%m-%d %H:%M UTC")
+        except Exception:
+            stamp = f" @ {captured}"
+    lines.append(f"Liquidity snapshot{stamp}:")
+
+    book = liquidity.get("book") or {}
+    if book:
+        depth_bps = book.get("depth_bps", 25)
+        try:
+            depth_bps = int(round(float(depth_bps)))
+        except (TypeError, ValueError):
+            depth_bps = 25
+        parts = [
+            f"Book ({depth_bps}bps): bid {_fmt_usd_compact(book.get('bid_notional'))} / "
+            f"ask {_fmt_usd_compact(book.get('ask_notional'))}"
+        ]
+        imbalance = _finite_float(book.get("imbalance"))
+        if imbalance is not None:
+            if imbalance > 0.05:
+                bias = "bid-heavy"
+            elif imbalance < -0.05:
+                bias = "ask-heavy"
+            else:
+                bias = "balanced"
+            parts.append(f"imbalance {imbalance * 100:+.1f}% ({bias})")
+        spread = _finite_float(liquidity.get("spread_bps"))
+        if spread is not None:
+            parts.append(f"spread {spread:.2f} bps")
+        lines.append(" | ".join(parts))
+
+    walls = liquidity.get("walls") or {}
+    ask_walls = [w for w in (walls.get("ask") or []) if isinstance(w, Mapping)]
+    bid_walls = [w for w in (walls.get("bid") or []) if isinstance(w, Mapping)]
+    if ask_walls or bid_walls:
+        parts = []
+        if ask_walls:
+            parts.append(
+                "ask "
+                + ", ".join(
+                    f"{_fmt_price(w.get('center'))} ({_fmt_usd_compact(w.get('notional_usdt'))})"
+                    for w in ask_walls[:2]
+                )
+            )
+        if bid_walls:
+            parts.append(
+                "bid "
+                + ", ".join(
+                    f"{_fmt_price(w.get('center'))} ({_fmt_usd_compact(w.get('notional_usdt'))})"
+                    for w in bid_walls[:2]
+                )
+            )
+        lines.append("Walls: " + " | ".join(parts))
+
+    flow = liquidity.get("flow") or {}
+    if flow and int(flow.get("trade_count") or 0) > 0:
+        options = liquidity.get("options") or {}
+        window_min = _finite_float(options.get("flow_window_minutes")) or 15.0
+        coverage = _finite_float(flow.get("coverage_seconds")) or 0.0
+        if coverage > 0 and coverage < window_min * 60.0 * 0.8:
+            window_label = f"{max(1, int(round(coverage / 60.0)))}m"
+        else:
+            window_label = f"{int(round(window_min))}m"
+        lines.append(
+            f"Flow ({window_label}): buy {_fmt_usd_compact(flow.get('buy_notional'))} / "
+            f"sell {_fmt_usd_compact(flow.get('sell_notional'))} | "
+            f"net {_fmt_usd_compact(flow.get('net_taker_notional'))}"
+        )
+        threshold = _fmt_usd_compact(flow.get("large_threshold_usdt"))
+        lines.append(
+            f"Large prints ({window_label}, >= {threshold}): "
+            f"{int(flow.get('large_buy_count') or 0)} buys "
+            f"{_fmt_usd_compact(flow.get('large_buy_notional'))} / "
+            f"{int(flow.get('large_sell_count') or 0)} sells "
+            f"{_fmt_usd_compact(flow.get('large_sell_notional'))}"
+        )
+        prints = [p for p in (flow.get("largest_prints") or []) if isinstance(p, Mapping)]
+        if prints:
+            lines.append(
+                "Largest prints: "
+                + " | ".join(
+                    f"{str(p.get('side') or '').upper()} "
+                    f"{_fmt_usd_compact(p.get('notional_usdt'))} @ {_fmt_price(p.get('price'))}"
+                    for p in prints[:3]
+                )
+            )
+
+    derivatives = liquidity.get("derivatives") or {}
+    oi = _finite_float(derivatives.get("open_interest"))
+    funding = _finite_float(derivatives.get("funding_rate"))
+    mark = _finite_float(derivatives.get("mark_price"))
+    derivative_parts = []
+    if oi is not None:
+        derivative_parts.append(f"OI {_fmt_qty_compact(oi)} BTC")
+    if funding is not None:
+        derivative_parts.append(f"Funding {funding * 100:.4f}%")
+    if mark is not None:
+        derivative_parts.append(f"Mark {_fmt_price(mark)}")
+    if derivative_parts:
+        lines.append(" | ".join(derivative_parts))
+
+    blocks = liquidity.get("order_blocks") or {}
+    supply = next(
+        (z for z in (blocks.get("supply") or []) if isinstance(z, Mapping)), None
+    )
+    demand = next(
+        (z for z in (blocks.get("demand") or []) if isinstance(z, Mapping)), None
+    )
+    if supply or demand:
+        lines.append(f"Zones: supply {_fmt_zone(supply)} | demand {_fmt_zone(demand)}")
+    return lines
+
+
+def _trade_setup(
+    agreement: Mapping[str, Any],
+    price: Any,
+    volatility: Optional[Mapping[str, Any]],
+    liquidity: Optional[Mapping[str, Any]],
+    *,
+    stop_buffer_pct: float = 0.10,
+) -> Optional[Dict[str, Any]]:
+    """Structured, non-executing TP/SL plan derived from signal + liquidity.
+
+    TP uses the primary-horizon forecast volatility applied to the entry
+    reference.  SL candidates sit beyond the nearest opposite-side order block:
+    below demand for a long, above supply for a short, with a small buffer.
+    """
+    if not bool(agreement.get("all_agree")):
+        return None
+    direction = agreement.get("direction")
+    entry = _finite_float(price)
+    if entry is None and liquidity:
+        entry = _finite_float(liquidity.get("mid_price"))
+    action = (
+        "ENTER_LONG"
+        if direction == "BULL"
+        else "ENTER_SHORT"
+        if direction == "BEAR"
+        else "NO_TRADE"
+    )
+    setup: Dict[str, Any] = {
+        "action": action,
+        "direction": direction,
+        "entry_reference": entry,
+        "take_profit": None,
+        "stop_loss": None,
+        "candidate_stop_losses": [],
+        "risk_reward_ratio": None,
+    }
+    if direction not in ("BULL", "BEAR"):
+        return setup
+    forecast_vol = _finite_float((volatility or {}).get("forecast_volatility"))
+    horizon = (volatility or {}).get("horizon")
+    if entry is not None and forecast_vol is not None and forecast_vol > 0:
+        tp_distance = entry * forecast_vol
+        setup["take_profit_distance"] = tp_distance
+        setup["take_profit"] = (
+            entry + tp_distance if direction == "BULL" else entry - tp_distance
+        )
+        setup["forecast_volatility"] = forecast_vol
+        setup["horizon"] = horizon
+    blocks = (liquidity or {}).get("order_blocks") or {}
+    raw_zones = (
+        blocks.get("demand") if direction == "BULL" else blocks.get("supply")
+    ) or []
+    candidates: List[Dict[str, Any]] = []
+    try:
+        buffer_pct = max(0.0, float(stop_buffer_pct))
+    except (TypeError, ValueError):
+        buffer_pct = 0.10
+    for zone in raw_zones:
+        if not isinstance(zone, Mapping):
+            continue
+        low = _finite_float(zone.get("low"))
+        high = _finite_float(zone.get("high"))
+        if low is None or high is None or low <= 0 or high <= 0:
+            continue
+        if direction == "BULL":
+            if entry is not None and not (low < entry):
+                continue
+            stop_price = low * (1.0 - buffer_pct / 100.0)
+        else:
+            if entry is not None and not (high > entry):
+                continue
+            stop_price = high * (1.0 + buffer_pct / 100.0)
+        candidates.append(
+            {
+                "zone": dict(zone),
+                "stop_price": float(stop_price),
+                "side": "below_demand" if direction == "BULL" else "above_supply",
+            }
+        )
+    if entry is not None:
+        candidates.sort(key=lambda row: abs(entry - row["stop_price"]))
+    setup["candidate_stop_losses"] = candidates[:3]
+    if candidates:
+        chosen = candidates[0]
+        setup["stop_loss"] = {
+            "price": chosen["stop_price"],
+            "buffer_pct": buffer_pct,
+            "side": chosen["side"],
+            "zone": chosen["zone"],
+        }
+        take_profit = _finite_float(setup.get("take_profit"))
+        if entry is not None and take_profit is not None:
+            risk = abs(entry - chosen["stop_price"])
+            reward = abs(take_profit - entry)
+            if risk > 0:
+                setup["risk_reward_ratio"] = reward / risk
+    return setup
+
+
+def _snapshot_stop_buffer_pct(cfg: Any) -> float:
+    try:
+        from src.liquidity_intelligence.snapshot import snapshot_options
+
+        raw = _cfg_get(cfg, "liquidity_intelligence", {})
+        options = snapshot_options(raw if isinstance(raw, Mapping) else None)
+        value = _finite_float(options.get("stop_buffer_pct"))
+        return value if value is not None and value >= 0 else 0.10
+    except Exception:
+        return 0.10
+
+
 def _notification_message(
     agreement: Mapping[str, Any],
     as_of: Any,
     volatility: Optional[Mapping[str, Any]] = None,
+    liquidity: Optional[Mapping[str, Any]] = None,
 ) -> str:
     directions = agreement.get("directions") or {}
-    return (
-        f"QuantNet signals AGREE: {agreement.get('direction')}\n"
-        f"As of: {as_of}\n"
+    lines = [
+        f"QuantNet signals AGREE: {agreement.get('direction')}",
+        f"As of: {as_of}",
         f"HMM={directions.get('hmm')} | HSMM={directions.get('hsmm')} | "
-        f"Trend={directions.get('trend')}\n"
-        f"{_volatility_line(volatility)}\n"
-        "Consensus display only; not financial advice."
-    )
+        f"Trend={directions.get('trend')}",
+        _volatility_line(volatility),
+        *_liquidity_lines(liquidity),
+        "Consensus display only; not financial advice.",
+    ]
+    return "\n".join(lines)
 
 
 def _notify(
@@ -574,13 +901,16 @@ def _notify(
     as_of: Any,
     due: bool,
     volatility: Optional[Mapping[str, Any]] = None,
+    liquidity: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {"due": due, "sent": False, "status": "not_due"}
     if not due:
         return result
     token, chat_ids = _telegram_credentials()
     result["enabled"] = bool(token and chat_ids)
-    message = _notification_message(agreement, as_of, volatility=volatility)
+    message = _notification_message(
+        agreement, as_of, volatility=volatility, liquidity=liquidity
+    )
     result["message"] = message
     if not result["enabled"]:
         result["status"] = "disabled"
@@ -636,6 +966,8 @@ def _compact_record(
     source: str,
     rows_written: int,
     telegram: Mapping[str, Any],
+    liquidity: Optional[Mapping[str, Any]] = None,
+    trade_setup: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     agreement = payload.get("agreement") or {}
     return {
@@ -652,6 +984,8 @@ def _compact_record(
         "source": source,
         "errors": payload.get("errors") or [],
         "telegram": telegram,
+        "liquidity": liquidity,
+        "trade_setup": trade_setup,
     }
 
 
@@ -675,7 +1009,31 @@ def run_once(args: argparse.Namespace) -> int:
     volatility = (
         notification_volatility(cfg, ohlcv, payload.get("as_of")) if due else None
     )
-    telegram = _notify(agreement, payload.get("as_of"), due, volatility=volatility)
+    liquidity = (
+        notification_liquidity(
+            cfg, enabled=not bool(getattr(args, "no_liquidity", False))
+        )
+        if due
+        else None
+    )
+    trade_setup = (
+        _trade_setup(
+            agreement,
+            payload.get("price"),
+            volatility,
+            liquidity,
+            stop_buffer_pct=_snapshot_stop_buffer_pct(cfg),
+        )
+        if due
+        else None
+    )
+    telegram = _notify(
+        agreement,
+        payload.get("as_of"),
+        due,
+        volatility=volatility,
+        liquidity=liquidity,
+    )
 
     record = _compact_record(
         payload,
@@ -685,6 +1043,8 @@ def run_once(args: argparse.Namespace) -> int:
         source=source,
         rows_written=int(getattr(result, "rows_written", 0) or 0),
         telegram=telegram,
+        liquidity=liquidity,
+        trade_setup=trade_setup,
     )
     _append_jsonl(history_path, record)
 
@@ -717,6 +1077,8 @@ def run_once(args: argparse.Namespace) -> int:
             "status": telegram["status"],
             "sent": bool(telegram.get("sent")),
         }
+        state["last_liquidity"] = liquidity
+        state["last_trade_setup"] = trade_setup
     _write_json(state_path, state)
 
     print(
@@ -728,6 +1090,21 @@ def run_once(args: argparse.Namespace) -> int:
           f"Trend={agreement.get('directions', {}).get('trend')}")
     if due:
         print(_volatility_line(volatility))
+        for line in _liquidity_lines(liquidity):
+            print(line)
+        if trade_setup:
+            stop = trade_setup.get("stop_loss") or {}
+            stop_price = stop.get("price") if isinstance(stop, Mapping) else None
+            rr = _finite_float(trade_setup.get("risk_reward_ratio"))
+            setup_line = (
+                f"Trade setup: {trade_setup.get('action')} | "
+                f"entry {_fmt_price(trade_setup.get('entry_reference'))} | "
+                f"TP {_fmt_price(trade_setup.get('take_profit'))} | "
+                f"SL {_fmt_price(stop_price)}"
+            )
+            if rr is not None:
+                setup_line += f" | R:R {rr:.2f}"
+            print(setup_line)
     if due:
         print(telegram.get("detail") or f"Telegram status: {telegram['status']}")
     else:

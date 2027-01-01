@@ -592,6 +592,22 @@ origin close, never at the latest price. Hourly Telegram agreement alerts append
 latest persisted 6h GARCH volatility and its one-sigma dollar move, e.g.
 `Volatility (6h, GARCH(1,1)): 1.469% | 1-sigma move: $750.11`.
 
+Hourly agreement alerts also attach a live REST liquidity snapshot from Binance USD-M
+futures: 25 bps book depth and imbalance, largest resting bid/ask walls, 15-minute
+aggressive buy/sell flow, large prints (`>= $100k` by default), largest individual prints,
+open interest, funding, mark price, and nearest supply/demand zones inferred from the
+largest walls. Missing sources are isolated (`Liquidity: N/A` if nothing is available;
+raw errors stay in the structured record). Liquidations are not included by this REST
+snapshot because Binance's force-order REST endpoint requires credentials and public
+liquidation events need the websocket collector.
+
+The same structured snapshot is written to `outputs/signals/history.jsonl` (and the latest
+one to `outputs/signals/state.json`) as `liquidity`, alongside a non-executing
+`trade_setup` object: `ENTER_LONG`/`ENTER_SHORT`/`NO_TRADE`, entry reference, take-profit
+at `entry ± entry * forecast_volatility`, nearest opposite-side order-block stop candidate
+with a `0.10%` buffer, and risk/reward. `scripts/hourly_signals.py --no-liquidity` skips
+the live snapshot for offline runs.
+
 ### Models
 
 | Id | Family | Notes |

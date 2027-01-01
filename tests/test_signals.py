@@ -256,6 +256,259 @@ def test_telegram_config_can_store_chat_id_list(hourly, monkeypatch, tmp_path):
     assert chat_ids == ["-1001234567890", "364359496"]
 
 
+def _sample_liquidity_snapshot():
+    return {
+        "captured_at": "2027-01-01T06:00:00+00:00",
+        "available": True,
+        "mid_price": 49382.95,
+        "spread_bps": 0.02,
+        "book": {
+            "depth_bps": 25,
+            "bid_notional": 12_400_000.0,
+            "ask_notional": 10_800_000.0,
+            "imbalance": -0.0688,
+        },
+        "walls": {
+            "ask": [
+                {"center": 49500.0, "notional_usdt": 5_360_000.0},
+                {"center": 49450.0, "notional_usdt": 875_000.0},
+            ],
+            "bid": [
+                {"center": 49340.0, "notional_usdt": 1_250_000.0},
+                {"center": 49266.0, "notional_usdt": 676_000.0},
+            ],
+        },
+        "order_blocks": {
+            "supply": [
+                {
+                    "side": "ask",
+                    "low": 49484.0,
+                    "high": 49500.0,
+                    "center": 49498.0,
+                    "notional_usdt": 5_360_000.0,
+                    "distance_pct": 0.2,
+                }
+            ],
+            "demand": [
+                {
+                    "side": "bid",
+                    "low": 49327.0,
+                    "high": 49351.0,
+                    "center": 49340.0,
+                    "notional_usdt": 2_000_000.0,
+                    "distance_pct": 0.06,
+                }
+            ],
+        },
+        "flow": {
+            "trade_count": 4000,
+            "coverage_seconds": 900.0,
+            "buy_notional": 18_200_000.0,
+            "sell_notional": 24_500_000.0,
+            "net_taker_notional": -6_300_000.0,
+            "large_threshold_usdt": 100_000.0,
+            "large_buy_count": 14,
+            "large_sell_count": 21,
+            "large_buy_notional": 3_100_000.0,
+            "large_sell_notional": 5_800_000.0,
+            "largest_prints": [
+                {
+                    "side": "sell",
+                    "notional_usdt": 360_000.0,
+                    "price": 49352.5,
+                },
+                {
+                    "side": "buy",
+                    "notional_usdt": 250_000.0,
+                    "price": 49340.0,
+                },
+            ],
+        },
+        "derivatives": {
+            "open_interest": 115_699.619,
+            "funding_rate": 0.0001,
+            "mark_price": 49354.58,
+        },
+        "options": {"flow_window_minutes": 15},
+    }
+
+
+def test_liquidity_lines_and_notification_message(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "BEAR"},
+        {"current_regime_key": "BEAR"},
+        {"trend_direction": "BEAR"},
+    )
+    volatility = {
+        "horizon": "6h",
+        "model_label": "GARCH(1,1)",
+        "forecast_volatility": 0.014693457649923816,
+        "origin_close": 51050.7,
+        "expected_move": 750.1112984489657,
+    }
+    liquidity = _sample_liquidity_snapshot()
+    lines = hourly._liquidity_lines(liquidity)
+    assert lines[0] == "Liquidity snapshot @ 2027-01-01 06:00 UTC:"
+    assert any(
+        line.startswith("Book (25bps): bid $12.40M / ask $10.80M | imbalance -6.9% (ask-heavy)")
+        for line in lines
+    )
+    assert any("Walls: ask 49,500 ($5.36M), 49,450 ($875.0k)" in line for line in lines)
+    assert any("Flow (15m): buy $18.20M / sell $24.50M | net -$6.30M" in line for line in lines)
+    assert any(
+        "Large prints (15m, >= $100.0k): 14 buys $3.10M / 21 sells $5.80M" in line
+        for line in lines
+    )
+    assert any(
+        "Largest prints: SELL $360.0k @ 49,352.5 | BUY $250.0k @ 49,340" in line
+        for line in lines
+    )
+    assert any("OI 115.7k BTC | Funding 0.0100% | Mark 49,354.6" in line for line in lines)
+    assert any(
+        "Zones: supply 49,484-49,500 ($5.36M) | demand 49,327-49,351 ($2.00M)" in line
+        for line in lines
+    )
+
+    message = hourly._notification_message(
+        agreement,
+        "2027-01-01 05:45:00+00:00",
+        volatility=volatility,
+        liquidity=liquidity,
+    )
+    message_lines = message.splitlines()
+    assert "Liquidity snapshot @ 2027-01-01 06:00 UTC:" in message_lines
+    assert message_lines[-1] == "Consensus display only; not financial advice."
+    assert hourly._liquidity_lines(None) == ["Liquidity: N/A"]
+    assert hourly._liquidity_lines({"available": False}) == ["Liquidity: N/A"]
+
+
+def test_trade_setup_bull_uses_vol_tp_and_demand_stop(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "BULL"},
+        {"current_regime_key": "BULL"},
+        {"trend_direction": "BULL"},
+    )
+    volatility = {"horizon": "6h", "forecast_volatility": 0.014693457649923816}
+    liquidity = _sample_liquidity_snapshot()
+    setup = hourly._trade_setup(
+        agreement,
+        100.0,
+        volatility,
+        {
+            "mid_price": 100.0,
+            "order_blocks": {
+                "demand": [
+                    {
+                        "side": "bid",
+                        "low": 98.0,
+                        "high": 99.0,
+                        "center": 98.5,
+                        "notional_usdt": 2_000_000.0,
+                        "distance_pct": 1.0,
+                    }
+                ],
+                "supply": [
+                    {
+                        "side": "ask",
+                        "low": 102.0,
+                        "high": 103.0,
+                        "center": 102.5,
+                        "notional_usdt": 5_000_000.0,
+                        "distance_pct": 2.0,
+                    }
+                ],
+            },
+        },
+        stop_buffer_pct=0.10,
+    )
+    assert setup["action"] == "ENTER_LONG"
+    assert setup["entry_reference"] == pytest.approx(100.0)
+    assert setup["take_profit"] == pytest.approx(101.46934576499238)
+    assert setup["stop_loss"]["side"] == "below_demand"
+    assert setup["stop_loss"]["price"] == pytest.approx(97.902)
+    assert setup["risk_reward_ratio"] == pytest.approx(
+        (100 * 0.014693457649923816) / (100 - 97.902)
+    )
+    assert setup["candidate_stop_losses"][0]["zone"]["low"] == 98.0
+
+    # A demand zone above the entry is not a valid long stop zone.
+    bad = hourly._trade_setup(
+        agreement,
+        100.0,
+        volatility,
+        {
+            "order_blocks": {
+                "demand": [
+                    {
+                        "side": "bid",
+                        "low": 101.0,
+                        "high": 102.0,
+                        "center": 101.5,
+                        "notional_usdt": 1_000_000.0,
+                        "distance_pct": 1.0,
+                    }
+                ],
+                "supply": [],
+            }
+        },
+    )
+    assert bad["stop_loss"] is None
+
+
+def test_trade_setup_bear_uses_vol_tp_and_supply_stop(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "BEAR"},
+        {"current_regime_key": "BEAR"},
+        {"trend_direction": "BEAR"},
+    )
+    volatility = {"horizon": "6h", "forecast_volatility": 0.014693457649923816}
+    setup = hourly._trade_setup(
+        agreement,
+        100.0,
+        volatility,
+        {
+            "order_blocks": {
+                "supply": [
+                    {
+                        "side": "ask",
+                        "low": 102.0,
+                        "high": 103.0,
+                        "center": 102.5,
+                        "notional_usdt": 5_000_000.0,
+                        "distance_pct": 2.0,
+                    }
+                ],
+                "demand": [],
+            }
+        },
+        stop_buffer_pct=0.10,
+    )
+    assert setup["action"] == "ENTER_SHORT"
+    assert setup["take_profit"] == pytest.approx(98.53065423500762)
+    assert setup["stop_loss"]["side"] == "above_supply"
+    assert setup["stop_loss"]["price"] == pytest.approx(103.103)
+    assert setup["risk_reward_ratio"] == pytest.approx(
+        (100 * 0.014693457649923816) / (103.103 - 100)
+    )
+
+
+def test_trade_setup_sideways_is_no_trade(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "HIGH_VOL"},
+        {"current_regime_key": "HIGH_VOL"},
+        {"trend_direction": "SIDEWAYS"},
+    )
+    setup = hourly._trade_setup(
+        agreement,
+        100.0,
+        {"horizon": "6h", "forecast_volatility": 0.02},
+        None,
+    )
+    assert setup["action"] == "NO_TRADE"
+    assert setup["take_profit"] is None
+    assert setup["stop_loss"] is None
+
+
 def test_provenance_meta_yields_relay_template(hourly, tmp_path):
     data = tmp_path / "sincestart.parquet"
     data.touch()

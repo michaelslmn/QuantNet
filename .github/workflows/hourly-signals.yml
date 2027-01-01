@@ -62,6 +62,7 @@ jobs:
         env:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
+          BINANCE_PROXY_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
           # Telegram notification (sends every hourly run when HMM+HSMM+Trend agree).
           # Add repo secrets to enable. Chat IDs can include Telegram groups (negative).
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
