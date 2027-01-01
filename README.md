@@ -831,6 +831,47 @@ defaults live under `paper_trading:` in `config/default.yaml`.
    bot logs "No trade_setup in signal state; waiting" and does nothing until one is
    written.
 
+### Run it online for free (GitHub Actions)
+
+The scheduled workflow `.github/workflows/paper-trade.yml` runs the bot online every
+five minutes without keeping your PC on. Each run performs one cycle
+(`python scripts/paper_trade.py --once`) and exits.
+
+1. Keep the GitHub repository **public**. Standard GitHub-hosted Actions minutes are
+   free for public repositories; a private repository would consume the limited free
+   monthly quota.
+2. Add the testnet credentials as repository secrets under **Settings -> Secrets and
+   variables -> Actions -> New repository secret**:
+   - `BINANCE_TESTNET_API_KEY`
+   - `BINANCE_TESTNET_API_SECRET`
+   Optionally add a repository variable `BINANCE_TESTNET_BASE_URL` if using the Demo
+   Trading host instead of `https://testnet.binancefuture.com`.
+3. The workflow runs on its own schedule and can also be started from **Actions ->
+   Testnet trading bot -> Run workflow**.
+
+The bot's `state.json` and `trades.jsonl` are committed to a separate
+`paper-trading-state` branch (not `main`) after each cycle. The workflow clones that
+branch into a temporary directory and passes it via `--state-dir`; it never commits
+API keys. To inspect the cloud state locally:
+
+```bash
+git fetch origin paper-trading-state
+git show FETCH_HEAD:state.json
+git show FETCH_HEAD:trades.jsonl
+```
+
+Notes:
+
+- GitHub schedules are best-effort and can be delayed by several minutes. TP/SL
+  protection orders are held by Binance and remain active between runs; the 6-hour
+  time stop is checked on each cycle and may therefore fire a few minutes late.
+- Do not run the local polling loop against the same testnet account while the cloud
+  workflow is enabled, or both will see and try to manage the same position.
+- To pause cloud trading, disable the workflow in the **Actions** tab. Open protection
+  orders can be cancelled and any open position flattened manually on the testnet site.
+- If the testnet secrets are not configured, scheduled runs skip cleanly instead of
+  failing.
+
 The testnet account needs enough fake USDT for the configured margin. The bot does not
 place real-money orders and does not guarantee testnet fills; it is for validating
 execution, bracket placement and time-stop behaviour before any live discussion.
