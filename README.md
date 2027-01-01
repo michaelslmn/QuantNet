@@ -588,7 +588,9 @@ expected return, no position is implied anywhere in the code or the UI. Every ta
 shows `h-bar vol` also shows `h-bar move ($)` beside it: the one-sigma expected move in
 quote currency, computed as `h-bar vol` multiplied by the close at the forecast's origin
 (e.g. 1.8% on a $50,000 bar -> about $900). Historical origins are priced at their own
-origin close, never at the latest price.
+origin close, never at the latest price. Hourly Telegram agreement alerts append the
+latest persisted 6h GARCH volatility and its one-sigma dollar move, e.g.
+`Volatility (6h, GARCH(1,1)): 1.469% | 1-sigma move: $750.11`.
 
 ### Models
 

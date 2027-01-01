@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -427,26 +428,160 @@ def list_telegram_chats() -> int:
     return 0
 
 
-def _notification_message(agreement: Mapping[str, Any], as_of: Any) -> str:
+def _finite_float(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _close_at_origin(ohlcv: Optional[pd.DataFrame], origin: Any) -> Optional[float]:
+    """Close of the latest candle at or before a forecast origin (UTC)."""
+    if ohlcv is None or ohlcv.empty or "close" not in ohlcv.columns:
+        return None
+    try:
+        origin_ts = pd.Timestamp(origin)
+        if pd.isna(origin_ts):
+            return None
+        origin_ts = (
+            origin_ts.tz_localize("UTC")
+            if origin_ts.tzinfo is None
+            else origin_ts.tz_convert("UTC")
+        )
+        idx = pd.DatetimeIndex(pd.to_datetime(ohlcv.index, utc=True))
+        close = pd.Series(
+            pd.to_numeric(ohlcv["close"], errors="coerce").to_numpy(), index=idx
+        )
+        if not close.index.is_monotonic_increasing:
+            close = close.sort_index()
+        pos = int(close.index.searchsorted(origin_ts, side="right")) - 1
+    except Exception:
+        return None
+    if pos < 0 or pos >= len(close):
+        return None
+    return _finite_float(close.iloc[pos])
+
+
+def notification_volatility(
+    cfg: Any,
+    ohlcv: Optional[pd.DataFrame],
+    as_of: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """Latest persisted primary-horizon volatility forecast for the alert.
+
+    Reads the same ledger the Volatility Forecast page shows.  The headline row
+    is GARCH (the first model in the overview table); if GARCH is absent at the
+    latest origin, the first available model at that origin is used.  The dollar
+    move is the one-sigma expected move at that origin's close.
+    """
+    try:
+        from src.volatility.config import settings_from_config
+        from src.volatility.ledger import load_forecasts
+
+        settings = settings_from_config(cfg)
+        path = settings.ledger_path()
+        if not path.exists():
+            return None
+        frame = load_forecasts(path)
+    except Exception:
+        return None
+    if frame is None or frame.empty:
+        return None
+    frame = frame.copy()
+    frame["origin_timestamp"] = pd.to_datetime(
+        frame["origin_timestamp"], utc=True, errors="coerce"
+    )
+    frame = frame.dropna(subset=["origin_timestamp"])
+    if as_of is not None:
+        try:
+            cutoff = pd.Timestamp(as_of)
+            cutoff = (
+                cutoff.tz_localize("UTC")
+                if cutoff.tzinfo is None
+                else cutoff.tz_convert("UTC")
+            )
+            frame = frame.loc[frame["origin_timestamp"] <= cutoff]
+        except Exception:
+            pass
+    horizon_label = str(getattr(settings, "primary_horizon", "6h") or "6h")
+    frame = frame.loc[frame["horizon_label"] == horizon_label]
+    frame = frame.loc[
+        pd.to_numeric(frame["forecast_volatility"], errors="coerce").notna()
+    ]
+    if frame.empty:
+        return None
+    latest_origin = frame["origin_timestamp"].max()
+    at_latest = frame.loc[frame["origin_timestamp"] == latest_origin]
+    garch = at_latest.loc[at_latest["model_id"] == "garch"]
+    row = garch.iloc[-1] if not garch.empty else at_latest.iloc[0]
+    forecast_vol = _finite_float(row.get("forecast_volatility"))
+    if forecast_vol is None or forecast_vol <= 0:
+        return None
+    model_id = str(row.get("model_id") or "")
+    model_label = str(row.get("model_label") or model_id or "model")
+    origin_close = _close_at_origin(ohlcv, latest_origin)
+    return {
+        "horizon": horizon_label,
+        "model_id": model_id,
+        "model_label": model_label,
+        "origin": latest_origin.isoformat(),
+        "forecast_volatility": forecast_vol,
+        "origin_close": origin_close,
+        "expected_move": None if origin_close is None else forecast_vol * origin_close,
+    }
+
+
+def _volatility_line(volatility: Optional[Mapping[str, Any]]) -> str:
+    if not volatility:
+        return "Volatility: N/A"
+    horizon = str(volatility.get("horizon") or "6h")
+    model_label = str(
+        volatility.get("model_label") or volatility.get("model_id") or "model"
+    )
+    forecast_vol = _finite_float(volatility.get("forecast_volatility"))
+    if forecast_vol is None:
+        return f"Volatility ({horizon}): N/A"
+    line = f"Volatility ({horizon}, {model_label}): {forecast_vol * 100:.3f}%"
+    move = _finite_float(volatility.get("expected_move"))
+    if move is None:
+        origin_close = _finite_float(volatility.get("origin_close"))
+        if origin_close is not None:
+            move = forecast_vol * origin_close
+    if move is not None:
+        line += f" | 1-sigma move: ${move:,.2f}"
+    return line
+
+
+def _notification_message(
+    agreement: Mapping[str, Any],
+    as_of: Any,
+    volatility: Optional[Mapping[str, Any]] = None,
+) -> str:
     directions = agreement.get("directions") or {}
     return (
         f"QuantNet signals AGREE: {agreement.get('direction')}\n"
         f"As of: {as_of}\n"
         f"HMM={directions.get('hmm')} | HSMM={directions.get('hsmm')} | "
         f"Trend={directions.get('trend')}\n"
+        f"{_volatility_line(volatility)}\n"
         "Consensus display only; not financial advice."
     )
 
 
 def _notify(
-    agreement: Mapping[str, Any], as_of: Any, due: bool
+    agreement: Mapping[str, Any],
+    as_of: Any,
+    due: bool,
+    volatility: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {"due": due, "sent": False, "status": "not_due"}
     if not due:
         return result
     token, chat_ids = _telegram_credentials()
     result["enabled"] = bool(token and chat_ids)
-    message = _notification_message(agreement, as_of)
+    message = _notification_message(agreement, as_of, volatility=volatility)
+    result["message"] = message
     if not result["enabled"]:
         result["status"] = "disabled"
         result["detail"] = (
@@ -537,7 +672,10 @@ def run_once(args: argparse.Namespace) -> int:
     state_path, history_path = _state_paths(args.state_dir)
     previous = _read_state(state_path)
     due = notification_due(previous, agreement)
-    telegram = _notify(agreement, payload.get("as_of"), due)
+    volatility = (
+        notification_volatility(cfg, ohlcv, payload.get("as_of")) if due else None
+    )
+    telegram = _notify(agreement, payload.get("as_of"), due, volatility=volatility)
 
     record = _compact_record(
         payload,
@@ -588,6 +726,8 @@ def run_once(args: argparse.Namespace) -> int:
     print(f"HMM={agreement.get('directions', {}).get('hmm')} | "
           f"HSMM={agreement.get('directions', {}).get('hsmm')} | "
           f"Trend={agreement.get('directions', {}).get('trend')}")
+    if due:
+        print(_volatility_line(volatility))
     if due:
         print(telegram.get("detail") or f"Telegram status: {telegram['status']}")
     else:

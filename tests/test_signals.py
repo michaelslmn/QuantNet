@@ -11,6 +11,7 @@ import json
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from src.signals import (
@@ -132,6 +133,94 @@ def test_notification_when_models_agree(hourly):
         "last_notified": {"signature": "BULL", "sent": True},
     }
     assert hourly.notification_due(after_disagreement, bull) is True
+
+
+def test_notification_message_includes_6h_volatility_and_dollar_move(hourly):
+    agreement = evaluate_agreement(
+        {"regime_key": "BULL"},
+        {"current_regime_key": "BULL"},
+        {"trend_direction": "BULL"},
+    )
+    volatility = {
+        "horizon": "6h",
+        "model_id": "garch",
+        "model_label": "GARCH(1,1)",
+        "forecast_volatility": 0.014693457649923816,
+        "origin_close": 51050.7,
+        "expected_move": 750.1112984489657,
+    }
+    message = hourly._notification_message(
+        agreement, "2026-12-31 11:45:00+00:00", volatility=volatility
+    )
+    lines = message.splitlines()
+    assert "Volatility (6h, GARCH(1,1)): 1.469% | 1-sigma move: $750.11" in lines
+    assert lines[-1] == "Consensus display only; not financial advice."
+
+
+def test_notification_volatility_uses_latest_garch_6h_at_or_before_as_of(
+    hourly, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("QUANTNET_VOLATILITY_DIR", str(tmp_path))
+    rows = [
+        {
+            "model_id": "har_rv",
+            "model_label": "HAR-RV",
+            "origin_timestamp": pd.Timestamp("2026-12-31 11:45:00", tz="UTC"),
+            "horizon_label": "6h",
+            "horizon_bars": 24,
+            "forecast_volatility": 0.01914,
+        },
+        {
+            "model_id": "garch",
+            "model_label": "GARCH(1,1)",
+            "origin_timestamp": pd.Timestamp("2026-12-31 11:45:00", tz="UTC"),
+            "horizon_label": "4h",
+            "horizon_bars": 16,
+            "forecast_volatility": 0.01185,
+        },
+        {
+            "model_id": "garch",
+            "model_label": "GARCH(1,1)",
+            "origin_timestamp": pd.Timestamp("2026-12-31 11:45:00", tz="UTC"),
+            "horizon_label": "6h",
+            "horizon_bars": 24,
+            "forecast_volatility": 0.014693457649923816,
+        },
+        {
+            "model_id": "garch",
+            "model_label": "GARCH(1,1)",
+            "origin_timestamp": pd.Timestamp("2026-12-31 12:45:00", tz="UTC"),
+            "horizon_label": "6h",
+            "horizon_bars": 24,
+            "forecast_volatility": 0.02,
+        },
+    ]
+    pd.DataFrame(rows).to_parquet(tmp_path / "ledger.parquet", index=False)
+    ohlcv = pd.DataFrame(
+        {"close": [51050.7, 52000.0]},
+        index=pd.to_datetime(
+            ["2026-12-31 11:45:00", "2026-12-31 12:45:00"], utc=True
+        ),
+    )
+    result = hourly.notification_volatility(
+        hourly.load_config(), ohlcv, "2026-12-31 11:45:00+00:00"
+    )
+    assert result is not None
+    assert result["horizon"] == "6h"
+    assert result["model_id"] == "garch"
+    assert result["origin"] == "2026-12-31T11:45:00+00:00"
+    assert result["origin_close"] == pytest.approx(51050.7)
+    assert result["expected_move"] == pytest.approx(750.1112984)
+    line = hourly._volatility_line(result)
+    assert line == "Volatility (6h, GARCH(1,1)): 1.469% | 1-sigma move: $750.11"
+
+
+def test_notification_volatility_is_optional_when_ledger_missing(
+    hourly, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("QUANTNET_VOLATILITY_DIR", str(tmp_path / "missing"))
+    assert hourly.notification_volatility(hourly.load_config(), None, None) is None
+    assert hourly._volatility_line(None) == "Volatility: N/A"
 
 
 def test_telegram_accepts_chat_id_lists_and_groups(hourly, monkeypatch, tmp_path):
