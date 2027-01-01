@@ -10,8 +10,9 @@ on:
         default: false
         type: boolean
   # Poll frequently because GitHub's scheduler is best-effort and can delay or
-  # drop an individual trigger. A gate step below exits early once this UTC hour
-  # has already been processed, so only one run per hour does real work/notifies.
+  # drop an individual trigger. A gate step below exits early once this 30-minute
+  # UTC slot has already been processed, so only one run per half-hour does real
+  # work/notifies while retries within the slot remain harmless.
   schedule:
     - cron: "*/10 * * * *"
 
@@ -31,28 +32,43 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Check whether this UTC hour already ran
+      - name: Check whether this 30-minute UTC slot already ran
         id: gate
         env:
           FORCE_RUN: ${{ github.event.inputs.force }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import datetime, json, os
+          import datetime, json, os, sys
           from pathlib import Path
-          hour = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H")
+          now = datetime.datetime.now(datetime.timezone.utc)
+          slot_minute = 0 if now.minute < 30 else 30
+          slot_start = now.replace(minute=slot_minute, second=0, microsecond=0)
           state = Path("outputs/signals/state.json")
           already = False
           if state.exists():
               try:
-                  checked = str(json.loads(state.read_text()).get("last_checked", ""))
-                  already = checked.startswith(hour)
+                  raw = str(json.loads(state.read_text()).get("last_checked", ""))
+                  checked = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                  if checked.tzinfo is None:
+                      checked = checked.replace(tzinfo=datetime.timezone.utc)
+                  checked = checked.astimezone(datetime.timezone.utc)
+                  checked_slot = checked.replace(
+                      minute=0 if checked.minute < 30 else 30,
+                      second=0,
+                      microsecond=0,
+                  )
+                  already = checked_slot >= slot_start
               except Exception:
                   already = False
           force = os.environ.get("FORCE_RUN", "").strip().lower() == "true"
           skip = already and not force
+          print(
+              f"Current 30-minute slot start: {slot_start.isoformat()} | "
+              f"already processed: {already} | force: {force}",
+              file=sys.stderr,
+          )
           print(f"skip={'true' if skip else 'false'}")
           PY
-          echo "Current UTC hour: $(date -u +%Y-%m-%dT%H); already processed: ${{ steps.gate.outputs.skip }}"
 
       - name: Set up Python
         if: steps.gate.outputs.skip != 'true'
@@ -124,7 +140,7 @@ jobs:
           BINANCE_FUTURES_BASE_URL: ${{ secrets.BINANCE_FUTURES_BASE_URL }}
           BINANCE_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
           BINANCE_PROXY_URL_TEMPLATE: ${{ secrets.BINANCE_PROXY_URL_TEMPLATE }}
-          # Sends Telegram every hourly run when HMM+HSMM+Trend agree.
+          # Sends Telegram every 30-minute run when HMM+HSMM+Trend agree.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}

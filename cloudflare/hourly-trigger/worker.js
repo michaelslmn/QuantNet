@@ -2,7 +2,7 @@ const OWNER = "michaelslmn";
 const REPO = "QuantNet";
 const REF = "main";
 const WORKFLOWS_BY_CRON = {
-  "0 * * * *": "update-data.yml",
+  "*/30 * * * *": "update-data.yml",
   "*/15 * * * *": "paper-trade.yml",
 };
 

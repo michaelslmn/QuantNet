@@ -380,11 +380,11 @@ key and no account are involved, so there is nothing to configure and nothing to
 For a live tail without waiting for the Vision archive, GitHub Actions refreshes
 `data/sincestart.parquet` from the Binance **REST API** using GitHub-hosted runners,
 which are outside the region that blocks Streamlit Cloud. The workflow
-`.github/workflows/update-data.yml` runs hourly and can also be dispatched manually.
+`.github/workflows/update-data.yml` runs every 30 minutes and can also be dispatched manually.
 It re-fetches the last 2 days of 15m futures candles and commits only when the data
 changes, which triggers a Streamlit Cloud redeploy. Automatic Vercel Git deployments
-from `main` are disabled in `vercel.json` so hourly data and signal-state commits do not
-create Vercel production builds; manual Vercel deployments remain available.
+from `main` are disabled in `vercel.json` so scheduled data and signal-state commits do
+not create Vercel production builds; manual Vercel deployments remain available.
 
 `scripts/update_data_from_binance.py` is the same updater runnable by hand. A minimal
 Android client lives in `android/`; it only asks GitHub to run the workflow, so the
@@ -589,11 +589,12 @@ expected return, no position is implied anywhere in the code or the UI. Every ta
 shows `h-bar vol` also shows `h-bar move ($)` beside it: the one-sigma expected move in
 quote currency, computed as `h-bar vol` multiplied by the close at the forecast's origin
 (e.g. 1.8% on a $50,000 bar -> about $900). Historical origins are priced at their own
-origin close, never at the latest price. Hourly Telegram agreement alerts append the
-latest persisted 6h GARCH volatility and its one-sigma dollar move, e.g.
+origin close, never at the latest price. Telegram agreement alerts (checked every
+30 minutes) append the latest persisted 6h GARCH volatility and its one-sigma dollar
+move, e.g.
 `Volatility (6h, GARCH(1,1)): 1.469% | 1-sigma move: $750.11`.
 
-Hourly agreement alerts also attach a live REST liquidity snapshot from Binance USD-M
+Agreement alerts also attach a live REST liquidity snapshot from Binance USD-M
 futures: 25 bps book depth and imbalance, largest resting bid/ask walls, 15-minute
 aggressive buy/sell flow, large prints (`>= $100k` by default), largest individual prints,
 open interest, funding, mark price, and nearest supply/demand zones inferred from the
@@ -679,9 +680,9 @@ auto-refresh is disabled by default (`runtime.auto_refresh_on_load: false`) beca
 fitting all models while opening the page blocks the UI. Auxiliary
 direction/spike/contraction/regime-class fits are computed once per origin and horizon
 and shared across variance models rather than refitted once per model. Because Streamlit
-Cloud resets its filesystem on each hourly redeploy, the durable ledger
+Cloud resets its filesystem on each automated redeploy, the durable ledger
 (`outputs/volatility_forecast/ledger.parquet` and `ledger.meta.json`) is committed to the
-repository and refreshed hourly by the data workflow via
+repository and refreshed every 30 minutes by the data workflow via
 `scripts/update_volatility_forecast.py`; the page opens instantly from that ledger while
 explicit runs append to it.
 
@@ -779,8 +780,8 @@ before believing any of it.
 
 ## Binance Futures Testnet trading bot
 
-`scripts/paper_trade.py` is an optional executor for the hourly 3-model agreement
-signals. It reads `outputs/signals/state.json` (`last_trade_setup`) and sends orders
+`scripts/paper_trade.py` is an optional executor for the scheduled 30-minute
+3-model agreement signals. It reads `outputs/signals/state.json` (`last_trade_setup`) and sends orders
 only to **Binance USD-M Futures Testnet** (`https://testnet.binancefuture.com` by
 default) — never the real-money endpoints. The bot enforces the fixed trade rules:
 
@@ -846,7 +847,7 @@ defaults live under `paper_trading:` in `config/default.yaml`.
    `--leverage`, `--config`. Dry-run cannot read the private account balance, so in
    percentage sizing mode it reports the plan without a quantity unless you pass
    `--margin-usdt` to preview a fixed notional. Stop the loop with Ctrl+C. Before the
-   first hourly workflow run after a schema change, `outputs/signals/state.json` may
+   first signal workflow run after a schema change, `outputs/signals/state.json` may
    not contain `last_trade_setup`; the bot logs "No trade_setup in signal state;
    waiting" and does nothing until one is written.
 
@@ -857,10 +858,12 @@ The scheduled workflow `.github/workflows/paper-trade.yml` runs the bot online e
 (`python scripts/paper_trade.py --once`) and exits. The Cloudflare Worker also
 dispatches this workflow on a `*/15 * * * *` cron so runs are not dependent on
 GitHub's best-effort scheduler; the workflow's concurrency group keeps overlapping
-runs serialized. In addition, both `update-data.yml` (the automatic hourly signal
-workflow) and `hourly-signals.yml` dispatch `paper-trade.yml` immediately after
-committing a new signal, so trades are entered as soon as the hourly signal is ready
-rather than waiting for the next 15-minute tick.
+runs serialized. The signal workflow `update-data.yml` checks every 30 minutes (with
+a per-slot gate), sends Telegram notifications on agreement, and dispatches
+`paper-trade.yml` immediately after committing a new signal, so trades are entered as
+soon as the signal is ready rather than waiting for the next 15-minute tick. The
+manual `hourly-signals.yml` workflow does the same immediate dispatch. The bot's
+15-minute tick remains as backup/position-management polling.
 
 1. Keep the GitHub repository **public**. Standard GitHub-hosted Actions minutes are
    free for public repositories; a private repository would consume the limited free

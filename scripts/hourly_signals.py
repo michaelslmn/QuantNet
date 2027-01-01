@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Hourly futures BTCUSDT 15m direction-consensus snapshot.
+"""Scheduled futures BTCUSDT 15m direction-consensus snapshot.
 
-By default this process runs forever and re-evaluates once an hour.  CI calls it
-with ``--once`` from a cron schedule.  Each run:
+CI calls this with ``--once`` every 30 minutes from a cron schedule; the local
+foreground loop defaults to the same 30-minute interval.  Each run:
 
 1. incrementally updates ``data/sincestart.parquet`` from Binance futures;
 2. computes HMM / HSMM / Trend agreement via :mod:`src.signals`;
@@ -61,13 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--once",
         action="store_true",
-        help="Evaluate one snapshot and exit (default: loop every 60 minutes).",
+        help="Evaluate one snapshot and exit (default: loop every 30 minutes).",
     )
     parser.add_argument(
         "--interval-minutes",
         type=int,
-        default=60,
-        help="Loop delay when --once is not given (default: 60).",
+        default=30,
+        help="Loop delay when --once is not given (default: 30).",
     )
     parser.add_argument("--config", default=None, help="Optional config YAML path.")
     parser.add_argument("--data", default=None, help="OHLCV parquet path.")
@@ -1179,14 +1179,14 @@ def main(argv: Optional[Any] = None) -> int:
         return list_telegram_chats()
     if args.test_telegram:
         ok, detail = send_telegram(
-            "QuantNet test notification: hourly Signals agreement alerts are configured."
+            "QuantNet test notification: scheduled Signals agreement alerts are configured."
         )
         print(detail)
         return 0 if ok else 1
     if args.once:
         return run_once(args)
 
-    print(f"Hourly signals loop started (every {args.interval_minutes} min).")
+    print(f"Signals loop started (every {args.interval_minutes} min).")
     while True:
         try:
             run_once(args)

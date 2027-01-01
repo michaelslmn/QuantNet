@@ -5,9 +5,9 @@ workers_dev = false
 
 [triggers]
 # Cloudflare cron triggers use UTC:
-# - top of every hour: dispatch .github/workflows/update-data.yml
+# - every 30 minutes: dispatch .github/workflows/update-data.yml
 # - every 15 minutes: dispatch .github/workflows/paper-trade.yml (testnet bot)
-crons = ["0 * * * *", "*/15 * * * *"]
+crons = ["*/30 * * * *", "*/15 * * * *"]
 
 [observability]
 enabled = true

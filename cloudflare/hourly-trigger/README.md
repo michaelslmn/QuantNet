@@ -1,16 +1,17 @@
-# QuantNet hourly Cloudflare Worker trigger
+# QuantNet Cloudflare Worker trigger
 
 Cloudflare Worker with two cron triggers:
 
-- `0 * * * *` (top of every UTC hour) dispatches
+- `*/30 * * * *` (every 30 minutes) dispatches
   `.github/workflows/update-data.yml` on `michaelslmn/QuantNet`.
 - `*/15 * * * *` (every 15 minutes) dispatches
   `.github/workflows/paper-trade.yml` (the testnet trading bot).
 
-The workflow itself updates the BTCUSDT 15m futures dataset, evaluates
+The signal workflow updates the BTCUSDT 15m futures dataset, evaluates
 HMM + HSMM + Trend Intelligence agreement, sends the Telegram notification when
-all three agree, and commits the dataset + signal state. The workflow has a
-per-UTC-hour gate, so overlapping local/GitHub triggers are skipped safely.
+all three agree, commits the dataset + signal state, and immediately dispatches
+the testnet bot. The workflow has a per-30-minute-slot gate, so overlapping
+local/GitHub triggers are skipped safely.
 
 ## One-time setup
 
@@ -56,7 +57,7 @@ Then run:
 ```powershell
 npx wrangler dev --test-scheduled
 # In another terminal:
-curl "http://localhost:8787/__scheduled?cron=0+*+*+*+*"
+curl "http://localhost:8787/__scheduled?cron=*%2F30+*+*+*+*"
 ```
 
 ## Optional manual endpoint
