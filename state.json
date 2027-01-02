@@ -1,6 +1,6 @@
 {
-  "last_check": "2027-01-02T06:30:17.981000+00:00",
-  "last_check_ms": 1798871417981,
+  "last_check": "2027-01-02T06:31:54.662000+00:00",
+  "last_check_ms": 1798871514662,
   "last_closed": {
     "closed_at": "2027-01-01T21:00:19.767000+00:00",
     "direction": "BEAR",
@@ -16,13 +16,13 @@
     "signal_id": "2027-01-01T16:55:09.392085+00:00"
   },
   "last_decision": {
-    "at": "2027-01-02T06:02:09.728000+00:00",
-    "at_ms": 1798869729728,
+    "at": "2027-01-02T06:31:54.662000+00:00",
+    "at_ms": 1798871514662,
     "reason": "position_open",
-    "signal_id": "2027-01-02T06:01:43.062124+00:00"
+    "signal_id": "2027-01-02T06:31:28.786005+00:00"
   },
   "last_error": null,
-  "last_processed_signal_id": "2027-01-02T06:01:43.062124+00:00",
+  "last_processed_signal_id": "2027-01-02T06:31:28.786005+00:00",
   "mode": "testnet",
   "open_position": {
     "adopted": false,
