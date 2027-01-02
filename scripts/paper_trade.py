@@ -49,6 +49,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.config import load_config  # noqa: E402
+from src.telegram_notify import send_telegram  # noqa: E402
 
 DEFAULT_PAPER_CONFIG: Dict[str, Any] = {
     "base_url": "https://testnet.binancefuture.com",
@@ -1183,6 +1184,94 @@ def _log_line(message: str, log: Callable[[str], None] = print) -> None:
     log(f"[{stamp}] {message}")
 
 
+def _entry_notification_message(entry: Mapping[str, Any]) -> str:
+    """Format the Telegram message posted immediately after a testnet entry."""
+    side = str(entry.get("side") or "?").upper()
+    symbol = str(entry.get("symbol") or "BTCUSDT")
+    lines = [f"QuantNet TESTNET trade ENTERED: {side} {symbol}"]
+
+    direction = str(entry.get("direction") or "").upper()
+    signal_parts = []
+    if direction:
+        signal_parts.append(f"{direction} agreement")
+    if entry.get("signal_as_of"):
+        signal_parts.append(f"as of {entry.get('signal_as_of')}")
+    if signal_parts:
+        lines.append("Signal: " + " | ".join(signal_parts))
+
+    entry_price = _finite_float(entry.get("entry_price"))
+    quantity = _finite_float(entry.get("quantity"))
+    if entry_price is not None and quantity is not None:
+        lines.append(f"Entry: {entry_price:,.2f} | Qty: {quantity:g} {symbol}")
+    elif entry_price is not None:
+        lines.append(f"Entry: {entry_price:,.2f}")
+
+    notional = _finite_float(entry.get("notional_usdt"))
+    if notional is not None:
+        lines.append(f"Notional: ${notional:,.2f}")
+
+    margin = _finite_float(entry.get("margin_usdt"))
+    leverage = _finite_float(entry.get("leverage"))
+    if margin is not None:
+        margin_line = f"Margin: ${margin:,.2f}"
+        margin_pct = _finite_float(entry.get("margin_pct"))
+        capital = _finite_float(entry.get("capital_usdt"))
+        if margin_pct is not None and capital is not None:
+            margin_line += f" ({margin_pct:g}% of ${capital:,.2f} equity)"
+        if leverage is not None:
+            margin_type = entry.get("margin_type") or "ISOLATED"
+            margin_line += f" @ {leverage:g}x {margin_type}"
+        lines.append(margin_line)
+
+    take_profit = _finite_float(entry.get("take_profit"))
+    if take_profit is not None:
+        tp_line = f"Take profit: {take_profit:,.2f}"
+        volatility = _finite_float(entry.get("forecast_volatility"))
+        if volatility is not None:
+            horizon = entry.get("horizon") or "6h"
+            tp_line += f" ({horizon} vol {volatility * 100:.3f}%)"
+        lines.append(tp_line)
+
+    stop_loss = _finite_float(entry.get("stop_loss"))
+    if stop_loss is not None:
+        lines.append(f"Stop loss: {stop_loss:,.2f}")
+
+    zone = entry.get("stop_zone")
+    if isinstance(zone, Mapping):
+        zone_low = _finite_float(zone.get("low"))
+        zone_high = _finite_float(zone.get("high"))
+        if zone_low is not None and zone_high is not None:
+            zone_side = "demand" if side == "LONG" else "supply"
+            zone_line = f"Stop zone: {zone_side} {zone_low:,.2f}-{zone_high:,.2f}"
+            buffer_pct = _finite_float(entry.get("buffer_pct"))
+            if buffer_pct is not None:
+                zone_line += f" + {buffer_pct:g}% buffer"
+            lines.append(zone_line)
+
+    risk_reward = _finite_float(entry.get("risk_reward_ratio"))
+    if risk_reward is not None:
+        lines.append(f"Risk/reward: {risk_reward:.2f}")
+
+    if entry.get("opened_at"):
+        lines.append(f"Opened: {entry.get('opened_at')}")
+    if entry.get("signal_id"):
+        lines.append(f"Signal ID: {entry.get('signal_id')}")
+    lines.append("Binance Futures Testnet (fake funds).")
+    return "\n".join(lines)
+
+
+def _notify_entry(
+    entry: Mapping[str, Any], log: Callable[[str], None] = print
+) -> Dict[str, Any]:
+    try:
+        sent, detail = send_telegram(_entry_notification_message(entry))
+    except Exception as exc:
+        sent = False
+        detail = f"telegram failed: {type(exc).__name__}: {exc}"
+    _log_line(f"Entry Telegram notification: {detail}", log)
+    return {"sent": bool(sent), "detail": detail}
+
+
 def _read_state(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
@@ -2104,6 +2193,7 @@ def _enter_from_signal(
         "capital_usdt": margin_info["capital_usdt"],
         "capital_source": margin_info["capital_source"],
         "margin_method": margin_info["method"],
+        "margin_type": pcfg["margin_type"],
         "take_profit": float(bracket.take_profit),
         "stop_loss": float(bracket.stop_loss),
         "risk_reward_ratio": bracket.risk_reward,
@@ -2127,10 +2217,12 @@ def _enter_from_signal(
         f"@ {pcfg['leverage']}x | signal {signal.signal_id}",
         log,
     )
+    entry_notification = _notify_entry(entry_event, log)
     return {
         "status": "ok",
         "action": "entered",
         "entry": entry_event,
+        "entry_notification": entry_notification,
         "state_path": str(state_path),
     }
 

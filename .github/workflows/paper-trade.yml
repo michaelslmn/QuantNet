@@ -74,6 +74,9 @@ jobs:
           BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
           BINANCE_TESTNET_API_SECRET: ${{ secrets.BINANCE_TESTNET_API_SECRET }}
           BINANCE_TESTNET_BASE_URL: ${{ vars.BINANCE_TESTNET_BASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
         run: |
           set -o pipefail
           python scripts/paper_trade.py --once --state-dir .bot-state | tee -a "$GITHUB_STEP_SUMMARY"

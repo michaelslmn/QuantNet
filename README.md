@@ -863,7 +863,12 @@ a per-slot gate), sends Telegram notifications on agreement, and dispatches
 `paper-trade.yml` immediately after committing a new signal, so trades are entered as
 soon as the signal is ready rather than waiting for the next 15-minute tick. The
 manual `hourly-signals.yml` workflow does the same immediate dispatch. The bot's
-15-minute tick remains as backup/position-management polling.
+15-minute tick remains as backup/position-management polling. When an entry fills,
+the bot posts a separate Telegram message directly below the signal notification
+(`QuantNet TESTNET trade ENTERED`) with the side, entry price, quantity, margin and
+leverage, take profit, stop loss, risk/reward and signal ID. Skipped signals and
+failed entries do not send an entry notification; the message is sent only through
+Telegram and does not block or roll back a filled trade if delivery fails.
 
 1. Keep the GitHub repository **public**. Standard GitHub-hosted Actions minutes are
    free for public repositories; a private repository would consume the limited free
@@ -872,6 +877,9 @@ manual `hourly-signals.yml` workflow does the same immediate dispatch. The bot's
    variables -> Actions -> New repository secret**:
    - `BINANCE_TESTNET_API_KEY`
    - `BINANCE_TESTNET_API_SECRET`
+   The bot reuses the same `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and
+   `TELEGRAM_CHAT_IDS` repository secrets as the hourly signal workflow for entry
+   notifications (local runs can instead use `config/telegram.local.json`).
    Optionally add a repository variable `BINANCE_TESTNET_BASE_URL` if using the Demo
    Trading host instead of `https://testnet.binancefuture.com`.
 3. The workflow runs on its own schedule and can also be started from **Actions ->

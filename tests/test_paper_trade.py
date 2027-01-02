@@ -872,6 +872,83 @@ def test_cycle_enters_long_with_bracket_and_logs(paper, filters, tmp_path):
     assert len(trades2) == 1
 
 
+def test_cycle_sends_telegram_entry_notification_once(
+    paper, filters, tmp_path, monkeypatch
+):
+    sent = []
+
+    def fake_send(message):
+        sent.append(message)
+        return True, "telegram sent"
+
+    monkeypatch.setattr(paper, "send_telegram", fake_send)
+    signal_path = _make_signal_state(tmp_path / "signal")
+    client = FakeClient(paper, filters, now_ms=_now_ms(paper), mark_price=50_000.0)
+    summary, state, trades, logs = _run(paper, tmp_path, client, signal_path)
+
+    assert summary["action"] == "entered"
+    assert summary["entry_notification"] == {
+        "sent": True,
+        "detail": "telegram sent",
+    }
+    assert len(sent) == 1
+    message = sent[0]
+    lines = message.splitlines()
+    assert lines[0] == "QuantNet TESTNET trade ENTERED: LONG BTCUSDT"
+    assert "Signal: BULL agreement | as of 2027-01-01T05:45:00+00:00" in lines
+    assert "Entry: 50,000.00 | Qty: 0.05 BTCUSDT" in lines
+    assert "Notional: $2,500.00" in lines
+    assert "Margin: $100.00 (10% of $1,000.00 equity) @ 25x ISOLATED" in lines
+    assert "Take profit: 50,734.60 (6h vol 1.469%)" in lines
+    assert "Stop loss: 49,450.50" in lines
+    assert "Stop zone: demand 49,500.00-49,700.00 + 0.1% buffer" in lines
+    assert "Risk/reward: 1.34" in lines
+    assert any(line.startswith("Opened: ") for line in lines)
+    assert f"Signal ID: {NOW_ISO}" in lines
+    assert lines[-1] == "Binance Futures Testnet (fake funds)."
+    assert any("Entry Telegram notification: telegram sent" in line for line in logs)
+
+    # A second cycle must not send the entry notification again.
+    _run(paper, tmp_path, client, signal_path)
+    assert len(sent) == 1
+
+
+def test_telegram_entry_notification_failure_does_not_rollback_entry(
+    paper, filters, tmp_path, monkeypatch
+):
+    def failing_send(message):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(paper, "send_telegram", failing_send)
+    signal_path = _make_signal_state(tmp_path / "signal")
+    client = FakeClient(paper, filters, now_ms=_now_ms(paper), mark_price=50_000.0)
+    summary, state, trades, logs = _run(paper, tmp_path, client, signal_path)
+
+    assert summary["action"] == "entered"
+    assert summary["entry_notification"]["sent"] is False
+    assert "RuntimeError: telegram down" in summary["entry_notification"]["detail"]
+    assert state["open_position"]["side"] == "LONG"
+    assert len(trades) == 1
+    assert any("Entry Telegram notification:" in line for line in logs)
+
+
+def test_skipped_signal_does_not_send_telegram_entry_notification(
+    paper, filters, tmp_path, monkeypatch
+):
+    sent = []
+    monkeypatch.setattr(
+        paper,
+        "send_telegram",
+        lambda message: (sent.append(message), (True, "telegram sent"))[1],
+    )
+    signal_path = _make_signal_state(tmp_path / "signal", all_agree=False)
+    client = FakeClient(paper, filters, now_ms=_now_ms(paper), mark_price=50_000.0)
+    summary, _, trades, _ = _run(paper, tmp_path, client, signal_path)
+    assert summary["action"] == "skipped"
+    assert trades == []
+    assert sent == []
+
+
 def test_cycle_enters_with_25_percent_of_equity_at_25x(paper, filters, tmp_path):
     signal_path = _make_signal_state(tmp_path / "signal")
     client = FakeClient(paper, filters, now_ms=_now_ms(paper), balance=4000.0)
