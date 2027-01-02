@@ -1,6 +1,6 @@
 {
-  "last_check": "2027-01-02T01:30:19.141000+00:00",
-  "last_check_ms": 1798853419141,
+  "last_check": "2027-01-02T01:31:50.250000+00:00",
+  "last_check_ms": 1798853510250,
   "last_closed": {
     "closed_at": "2027-01-01T21:00:19.767000+00:00",
     "direction": "BEAR",
@@ -16,17 +16,13 @@
     "signal_id": "2027-01-01T16:55:09.392085+00:00"
   },
   "last_decision": {
-    "at": "2027-01-02T01:02:07.969000+00:00",
-    "at_ms": 1798851727969,
-    "quantity": 0.6607,
-    "reason": "entered",
-    "side": "SHORT",
-    "signal_id": "2027-01-02T01:01:41.146092+00:00",
-    "stop_loss": 47460.6,
-    "take_profit": 45821.4
+    "at": "2027-01-02T01:31:50.250000+00:00",
+    "at_ms": 1798853510250,
+    "reason": "position_open",
+    "signal_id": "2027-01-02T01:31:27.633201+00:00"
   },
   "last_error": null,
-  "last_processed_signal_id": "2027-01-02T01:01:41.146092+00:00",
+  "last_processed_signal_id": "2027-01-02T01:31:27.633201+00:00",
   "mode": "testnet",
   "open_position": {
     "adopted": false,
