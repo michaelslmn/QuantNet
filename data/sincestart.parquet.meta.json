@@ -1,10 +1,10 @@
 {
   "first": "2019-09-08T17:45:00+00:00",
   "interval": "15m",
-  "last": "2027-01-02T08:45:00+00:00",
+  "last": "2027-01-02T09:15:00+00:00",
   "market": "futures",
-  "rows": 256573,
+  "rows": 256575,
   "source": "https://quantnet-fapi-relay.vercel.app/api/fetch?url=https%3A%2F%2Ffapi.binance.com%2Ffapi%2Fv1%2Fklines",
   "symbol": "BTCUSDT",
-  "updated_utc": "2027-01-02T09:01:11.557059+00:00"
+  "updated_utc": "2027-01-02T09:31:02.665026+00:00"
 }
