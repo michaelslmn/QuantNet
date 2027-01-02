@@ -1,6 +1,6 @@
 {
-  "last_check": "2027-01-02T18:30:20.008000+00:00",
-  "last_check_ms": 1798914620008,
+  "last_check": "2027-01-02T18:32:11.310000+00:00",
+  "last_check_ms": 1798914731310,
   "last_closed": {
     "closed_at": "2027-01-02T16:00:20.820000+00:00",
     "direction": "BEAR",
@@ -16,13 +16,13 @@
     "signal_id": "2027-01-02T15:31:41.737486+00:00"
   },
   "last_decision": {
-    "at": "2027-01-02T17:01:47.438000+00:00",
-    "at_ms": 1798909307438,
+    "at": "2027-01-02T18:32:11.310000+00:00",
+    "at_ms": 1798914731310,
     "reason": "order_block_too_far",
-    "signal_id": "2027-01-02T17:01:22.208396+00:00"
+    "signal_id": "2027-01-02T18:31:31.143237+00:00"
   },
   "last_error": null,
-  "last_processed_signal_id": "2027-01-02T17:01:22.208396+00:00",
+  "last_processed_signal_id": "2027-01-02T18:31:31.143237+00:00",
   "mode": "testnet",
   "open_position": null,
   "version": 1
