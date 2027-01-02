@@ -38,16 +38,43 @@ jobs:
           FORCE_RUN: ${{ github.event.inputs.force }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import datetime, json, os, sys
+          import datetime, json, os, subprocess, sys
           from pathlib import Path
           now = datetime.datetime.now(datetime.timezone.utc)
           slot_minute = 0 if now.minute < 30 else 30
           slot_start = now.replace(minute=slot_minute, second=0, microsecond=0)
-          state = Path("outputs/signals/state.json")
+          # Read the latest committed state from origin/main, not just the
+          # triggering commit. A workflow_dispatch triggered before an earlier
+          # run pushed its state would otherwise check out stale state, pass
+          # this gate and send a duplicate Telegram notification.
+          state_text = None
+          try:
+              subprocess.run(
+                  ["git", "fetch", "origin", "main", "--depth=1"],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+                  timeout=90,
+              )
+              shown = subprocess.run(
+                  ["git", "show", "FETCH_HEAD:outputs/signals/state.json"],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+                  timeout=30,
+              )
+              state_text = shown.stdout
+              print("Gate state source: origin/main", file=sys.stderr)
+          except Exception as exc:
+              print(f"Gate could not read origin/main state: {exc}", file=sys.stderr)
+              state = Path("outputs/signals/state.json")
+              if state.exists():
+                  state_text = state.read_text(encoding="utf-8")
+                  print("Gate state source: checked-out commit", file=sys.stderr)
           already = False
-          if state.exists():
+          if state_text:
               try:
-                  raw = str(json.loads(state.read_text()).get("last_checked", ""))
+                  raw = str(json.loads(state_text).get("last_checked", ""))
                   checked = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
                   if checked.tzinfo is None:
                       checked = checked.replace(tzinfo=datetime.timezone.utc)
