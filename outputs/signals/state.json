@@ -1,11 +1,11 @@
 {
   "last_agreement": {
-    "all_agree": true,
-    "as_of": "2027-01-01 23:45:00+00:00",
-    "direction": "BEAR",
-    "signature": "BEAR"
+    "all_agree": false,
+    "as_of": "2027-01-02 00:15:00+00:00",
+    "direction": null,
+    "signature": null
   },
-  "last_checked": "2027-01-02T00:01:24.974371+00:00",
+  "last_checked": "2027-01-02T00:31:23.472015+00:00",
   "last_data": {
     "path": "/home/runner/work/QuantNet/QuantNet/data/sincestart.parquet",
     "rows_written": 0,
@@ -444,8 +444,8 @@
     "take_profit_distance": 887.2407937502533
   },
   "telegram": {
-    "enabled": true,
-    "last_status": "sent"
+    "enabled": false,
+    "last_status": "not_due"
   },
   "version": 1
 }
